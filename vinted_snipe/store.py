@@ -196,6 +196,13 @@ class Store:
             self._db.execute("DELETE FROM fav_history WHERE ts < ?", (cutoff,))
             self._db.execute("DELETE FROM id_clock WHERE ts < ?", (time.time() - 2 * 86400,))
 
+    def count_flames(self, since: float) -> int:
+        """Inserate mit Vinted-Flamme oder Angebots-Hinweis seit ``since``."""
+        with self.lock:
+            return self._db.execute(
+                "SELECT COUNT(*) FROM listings WHERE last_seen >= ? AND "
+                "(hot = 1 OR offers > 0 OR demand_text IS NOT NULL)", (since,)).fetchone()[0]
+
     def count_listings(self) -> int:
         with self.lock:
             return self._db.execute("SELECT COUNT(*) FROM listings").fetchone()[0]

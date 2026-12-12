@@ -11,7 +11,8 @@ import time
 import traceback
 from dataclasses import dataclass
 
-from .analysis import histogram, normalize, parse_size_list, price_stats
+from .analysis import normalize, parse_size_list, price_stats
+from .exhaustive import crawl, weighted_histogram, weighted_stats
 from .pricing import _brand_key, compute_references
 from .profile import Profile, build_profile
 from .scraper import CONDITIONS, DOMAINS, PER_PAGE, SearchQuery, VintedClient, VintedError
@@ -30,6 +31,10 @@ DEFAULT_CONFIG = {
 }
 
 MAX_COMBOS = 12
+MAX_RESULT_ITEMS = 1500
+
+# Seiten (à 96 Inserate) je Abfrage
+DEPTHS = {"schnell": 2, "gruendlich": 30, "sehr_gruendlich": 100, "maximal": 400}
 
 
 # ---------------------------------------------------------------------------
@@ -208,8 +213,11 @@ def enrich(rows: list[dict], profile: Profile, clock, now: float | None = None) 
         elif l.get("demand_text"):
             demand += 0.3
         d["demand"] = round(min(1.5, demand), 3)
-        d["is_hot"] = bool(l.get("hot") or l.get("offers") or l.get("demand_text") or
-                           (favs >= 3 and d["likes_per_hour"] >= 6))
+        # Flamme = Vinted selbst markiert das Inserat als gefragt (Badge oder Angebots-Hinweis)
+        d["vinted_flame"] = bool(l.get("hot") or l.get("offers") or l.get("demand_text"))
+        # eigene Messung: schnell viele Likes seit dem Upload
+        d["many_likes"] = favs >= 3 and d["likes_per_hour"] >= 6
+        d["is_hot"] = d["vinted_flame"] or d["many_likes"]
         p, reasons = profile.score(l)
         d["personal"] = round(p, 3)
         d["personal_reasons"] = reasons
@@ -259,13 +267,22 @@ def apply_filters(items: list[dict], f: dict) -> list[dict]:
     for d in items:
         if f.get("max_age_h") and d["age_min"] > float(f["max_age_h"]) * 60:
             continue
-        if f.get("min_discount") not in (None, "") and (d["discount_pct"] is None or d["discount_pct"] < float(f["min_discount"])):
-            continue
+        # Abstand zum Median ähnlicher Inserate: von … bis … % darunter
+        lo, hi = f.get("min_discount"), f.get("max_discount")
+        if lo not in (None, "") or hi not in (None, ""):
+            if d["discount_pct"] is None:
+                continue
+            if lo not in (None, "") and d["discount_pct"] < float(lo):
+                continue
+            if hi not in (None, "") and d["discount_pct"] > float(hi):
+                continue
         if f.get("max_price") not in (None, "") and d["price"] > float(f["max_price"]):
             continue
         if f.get("min_likes") not in (None, "") and (d.get("favs") or 0) < int(f["min_likes"]):
             continue
         if f.get("only_hot") and not d["is_hot"]:
+            continue
+        if f.get("only_flame") and not d["vinted_flame"]:
             continue
         if f.get("hide_business") and d.get("business"):
             continue
@@ -423,6 +440,7 @@ class FeedEngine:
                 last = polled.get(sq.key)
                 baseline = bool(last and t0 - last < max(1800, self.config["interval"] * 4))
                 try:
+                    self.prepare(sq)
                     new_ids, n = self._poll_source(sq, baseline)
                     new_total += len(new_ids)
                     polled[sq.key] = time.time()
@@ -547,14 +565,52 @@ class FeedEngine:
         return {**self.status, "enabled": cfg["enabled"], "interval": cfg["interval"],
                 "active_sources": [{"key": s.key, "label": s.label, "origin": s.origin} for s in srcs],
                 "tracked_total": self.store.count_listings(), "logged_in": bool(cfg.get("cookie")),
+                "flames_24h": self.store.count_flames(time.time() - 86400),
                 "requests": self.client.requests}
 
     # ---------- Einmalige Suche (Tab "Suche") ----------
-    def search(self, spec: dict, pages: int = 2, log: bool = True) -> dict:
+    # ---------- Marken exakt filtern (Vinted-Marken-ID statt Textsuche) ----------
+    def prepare(self, sq: SourceQuery) -> SourceQuery:
+        """Ersetzt die Marken-Textsuche durch Vintags exakten Marken-Filter, sobald die ID bekannt ist."""
+        if not sq.brand or "brand_ids[]" in sq.query.extra_params:
+            return sq
+        bid = self.brand_id(sq.brand, sq.query.domain)
+        if bid:
+            sq.query.extra_params = {**sq.query.extra_params, "brand_ids[]": [bid]}
+            sq.query.text = sq.term
+        return sq
+
+    def brand_id(self, name: str, domain: str) -> str | None:
+        cache = self.store.get_setting("brand_ids", {}) or {}
+        key = _brand_key(name)
+        hit = cache.get(key)
+        if hit and (hit.get("id") or time.time() - hit.get("ts", 0) < 86400):
+            return hit.get("id")
+        bid = None
+        try:
+            listings, _ = self.client.fetch_page(SearchQuery(text=name, domain=domain, order="relevance"), 1)
+            cand = [l for l in listings if _brand_key(l.brand) == key] or \
+                   [l for l in listings if key in _brand_key(l.brand)]
+            for l in cand[:2]:
+                det = self.client.fetch_item(l.url)
+                if det.brand_id:
+                    bid = det.brand_id
+                    break
+        except VintedError:
+            return None
+        cache[key] = {"id": bid, "name": name, "ts": time.time()}
+        self.store.set_setting("brand_ids", cache)
+        return bid
+
+    # ---------- Suche (Tab "Suche") ----------
+    def search(self, spec: dict, depth: str = "schnell", log: bool = True,
+               progress=None, cancelled=lambda: False) -> dict:
+        """depth: schnell (2 Seiten) | gruendlich | sehr_gruendlich | maximal (Seiten je Abfrage)."""
         spec = clean_spec(spec)
         sources = expand_spec(spec, "suche")
         if not sources:
             raise ValueError("Bitte mindestens einen Begriff, eine Marke oder eine Kategorie angeben.")
+        budget = DEPTHS.get(depth, DEPTHS["schnell"])
         if log:
             self.store.add_event("search", payload={k: spec[k] for k in
                                  ("terms", "brands", "categories", "conditions", "sizes", "exclude",
@@ -562,23 +618,60 @@ class FeedEngine:
             self.invalidate_profile()
         polled = self.store.get_setting("polled", {}) or {}
         found: dict[int, set[str]] = {}
+        weights: dict[int, float] = {}
         per_source = []
-        total_on_vinted = 0
-        for sq in sources:
-            listings, pag = self.client.search(sq.query, pages=pages)
-            matched = [l for l in listings if sq.matches(l.title, l.brand)]
-            baseline = bool(polled.get(sq.key) and time.time() - polled[sq.key] < 1800)
-            self.store.upsert_listings(matched, sq.query.domain, sq.key, from_new_feed=True, baseline=baseline)
-            polled[sq.key] = time.time()
-            self.store.record_id_clock(max((l.id for l in listings), default=0) or 1)
+        state = {"source": 0, "sources": len(sources), "label": "", "pages": 0, "budget": budget * len(sources),
+                 "loaded": 0, "known_total": 0, "phase": "startet"}
+        done_pages = 0
+
+        def report(p: dict):
+            state.update(p)
+            state["pages"] = done_pages + p.get("pages", 0)
+            if progress:
+                progress(dict(state))
+
+        for i, sq in enumerate(sources):
+            if cancelled():
+                break
+            state.update(source=i + 1, label=sq.label)
+            report({"phase": "ermittelt Marke" if sq.brand else "startet", "pages": 0})
+            self.prepare(sq)
+            matches = lambda l, sq=sq: sq.matches(l.title, l.brand)
+            if budget <= 2:
+                listings, pag = self.client.search(sq.query, pages=budget)
+                matched = [l for l in listings if matches(l)]
+                total = int(pag.get("total_entries") or 0) if str(pag.get("total_entries", "")).isdigit() else 0
+                share = len(matched) / len(listings) if listings else 0
+                population = max(len(matched), round(total * share))
+                res = {"listings": matched, "weights": {l.id: 1.0 for l in matched}, "population": population,
+                       "exact": total < 960, "pages": min(budget, max(1, -(-len(listings) // 96))),
+                       "complete": total and len(listings) >= total, "raw_total": total, "stopped": ""}
+                baseline = bool(polled.get(sq.key) and time.time() - polled[sq.key] < 1800)
+                from_new = sq.query.order == "newest_first"
+            else:
+                r = crawl(self.client, sq.query, budget, matches=matches, progress=report, cancelled=cancelled)
+                res = {"listings": r.listings, "weights": r.weights, "population": r.population,
+                       "exact": r.population_exact, "pages": r.pages, "complete": r.complete,
+                       "raw_total": r.raw_total, "stopped": r.stopped_reason}
+                baseline, from_new = False, False
+            done_pages += res["pages"]
+            matched = res["listings"]
+            self.store.upsert_listings(matched, sq.query.domain, sq.key, from_new_feed=from_new, baseline=baseline)
+            if from_new:
+                polled[sq.key] = time.time()
+            if matched:
+                self.store.record_id_clock(max(l.id for l in matched))
             for l in matched:
                 found.setdefault(l.id, set()).add(sq.label)
-            st = price_stats([l.price for l in matched])
-            per_source.append({"label": sq.label, "fetched": len(listings), "matched": len(matched),
-                               "median": st.median, "mean": st.mean, "mean_clean": st.mean_clean,
-                               "total_on_vinted": pag.get("total_entries")})
-            total_on_vinted += pag.get("total_entries") or 0
+                weights.setdefault(l.id, res["weights"].get(l.id, 1.0))
+            ws = weighted_stats([(l.price, res["weights"].get(l.id, 1.0)) for l in matched])
+            per_source.append({"label": sq.label, "loaded": len(matched), "population": res["population"],
+                               "exact": res["exact"], "complete": bool(res["complete"]), "pages": res["pages"],
+                               "mean": ws["mean"], "median": ws["median"], "mean_clean": ws["mean_clean"],
+                               "exact_brand": "brand_ids[]" in sq.query.extra_params,
+                               "stopped": res["stopped"]})
         self.store.set_setting("polled", polled)
+        report({"phase": "berechnet Vergleichspreise", "pages": 0})
         rows = list(self.store.get_listings(list(found)).values())
         self.refresh_references(extra_targets=rows)
         rows = list(self.store.get_listings(list(found)).values())
@@ -587,10 +680,16 @@ class FeedEngine:
         for d in items:
             d["saved"] = d["id"] in saved
             d["source_labels"] = sorted(found.get(d["id"], []))
-        prices = [d["price"] for d in items]
-        st = price_stats(prices)
+        pw = [(d["price"], weights.get(d["id"], 1.0)) for d in items]
+        st = weighted_stats(pw)
+        raw = price_stats([d["price"] for d in items])
         currency = next((d["currency"] for d in items if d.get("currency")), DOMAINS[spec["domain"]][1])
         items.sort(key=SORTS["score"])
-        return {"spec": spec, "label": spec_label(spec), "stats": st.__dict__, "per_source": per_source,
-                "histogram": histogram(prices), "items": items, "currency": currency,
-                "total_on_vinted": total_on_vinted, "fetched_at": time.time()}
+        population = sum(p["population"] for p in per_source)
+        return {"spec": spec, "label": spec_label(spec), "depth": depth,
+                "stats": st, "stats_loaded": raw.__dict__, "per_source": per_source,
+                "histogram": weighted_histogram(pw), "items": items[:MAX_RESULT_ITEMS],
+                "items_total": len(items), "currency": currency,
+                "population": population, "population_exact": all(p["exact"] for p in per_source),
+                "loaded": len(items), "complete": all(p["complete"] for p in per_source),
+                "cancelled": cancelled(), "fetched_at": time.time()}

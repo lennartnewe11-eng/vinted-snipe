@@ -1,0 +1,259 @@
+"""Möglichst vollständige Erfassung einer Suche trotz der Vinted-Grenze von 960 Treffern.
+
+Vinted liefert pro Suche höchstens 10 Seiten à 96 Inserate. Ist eine Suche größer, wird sie hier
+in Preisbänder zerlegt (und ein einzelner Preis notfalls nach Zustand), bis jedes Teilstück
+unter der Grenze liegt. Für jedes Teilstück meldet Vinted dann die genaue Trefferzahl, die
+Grundgesamtheit ist also bekannt. Reicht das Abruf-Budget nicht für alle Seiten, werden die
+Teilstücke gleichmäßig angeschnitten und Durchschnitt/Median nach ihrer Größe gewichtet
+(geschichtete Stichprobe).
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections import deque
+from dataclasses import dataclass, field, replace
+from typing import Callable
+
+from .scraper import CONDITIONS, PER_PAGE, Listing, SearchQuery, VintedClient
+
+CAP = 960            # Vinted liefert nicht mehr als 10 × 96 Treffer
+MAX_PAGES = 10
+CENT = 0.01
+
+
+@dataclass
+class Band:
+    lo: float
+    hi: float | None
+    conditions: list[str]
+    total: int | None = None          # Trefferzahl laut Vinted (bei Grenze: 960 = "mindestens")
+    capped: bool = False              # Grenze erreicht und nicht weiter teilbar
+    total_pages: int = 0
+    pages_loaded: int = 0
+    listings: list[Listing] = field(default_factory=list)
+    matched: int = 0                  # davon passend zur Suche (Titel/Marke)
+
+    def label(self) -> str:
+        hi = "∞" if self.hi is None else f"{self.hi:g}"
+        c = "" if not self.conditions else " · " + "/".join(self.conditions)
+        return f"{self.lo:g}–{hi} €{c}"
+
+    @property
+    def weight(self) -> float:
+        """Wie viele passende Inserate ein geladenes passendes Inserat vertritt."""
+        if not self.matched or not self.listings:
+            return 0.0
+        share = self.matched / len(self.listings)
+        return (self.total or 0) * share / self.matched
+
+
+@dataclass
+class CrawlResult:
+    bands: list[Band]
+    listings: list[Listing]
+    weights: dict[int, float]
+    population: int                   # geschätzte Zahl passender Inserate
+    population_exact: bool            # alle Teilstücke unter der Grenze -> exakte Zahl
+    raw_total: int                    # Treffer laut Vinted (vor Titel-/Markenfilter)
+    pages: int
+    complete: bool                    # alles geladen
+    stopped_reason: str = ""
+
+
+def _int(v, default: int) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _split_price(band: Band, prices: list[float]) -> list[Band] | None:
+    lo, hi = band.lo, band.hi
+    if hi is not None and hi - lo < CENT / 2:
+        return None
+    ps = sorted(p for p in prices if p >= lo and (hi is None or p <= hi))
+    if not ps:
+        mid = lo * 2 + 10 if hi is None else round((lo + hi) / 2, 2)
+    else:
+        mid = round(statistics.median(ps), 2)
+    if hi is None and mid <= lo:
+        mid = lo + max(1.0, lo)
+    out: list[Band] = []
+    if ps and ps[0] == ps[-1]:
+        # Stichprobe hat nur einen Preis: diesen Preis einzeln abfragen
+        p = ps[0]
+        if p - CENT >= lo:
+            out.append(Band(lo, round(p - CENT, 2), band.conditions))
+        out.append(Band(p, p, band.conditions))
+        if hi is None or p + CENT <= hi:
+            out.append(Band(round(p + CENT, 2), hi, band.conditions))
+        return out if len(out) > 1 else None
+    mid = min(mid, hi - CENT) if hi is not None else mid
+    mid = max(mid, lo)
+    out = [Band(lo, mid, band.conditions), Band(round(mid + CENT, 2), hi, band.conditions)]
+    return out
+
+
+def _split_condition(band: Band, base_conditions: list[str]) -> list[Band] | None:
+    conds = band.conditions or base_conditions or list(CONDITIONS)
+    if len(conds) <= 1:
+        return None
+    return [Band(band.lo, band.hi, [c]) for c in conds]
+
+
+def crawl(client: VintedClient, query: SearchQuery, budget: int,
+          matches: Callable[[Listing], bool] = lambda l: True,
+          progress: Callable[[dict], None] | None = None,
+          cancelled: Callable[[], bool] = lambda: False) -> CrawlResult:
+    """Lädt bis zu ``budget`` Seiten und deckt dabei möglichst die ganze Suche ab."""
+    pages = 0
+    seen: set[int] = set()
+    leaves: list[Band] = []
+    queue: deque[Band] = deque([Band(query.price_from or 0.0, query.price_to, list(query.conditions))])
+    stopped = ""
+
+    def q_for(b: Band) -> SearchQuery:
+        return replace(query, price_from=b.lo if b.lo > 0 else None, price_to=b.hi,
+                       conditions=b.conditions or list(query.conditions))
+
+    def fetch(b: Band, page: int) -> list[Listing]:
+        nonlocal pages
+        listings, pag = client.fetch_page(q_for(b), page)
+        pages += 1
+        if page == 1:
+            b.total = _int(pag.get("total_entries"), len(listings))
+            b.total_pages = _int(pag.get("total_pages"), 1 if listings else 0)
+        b.pages_loaded = max(b.pages_loaded, page)
+        for l in listings:
+            if l.id in seen:
+                continue
+            seen.add(l.id)
+            b.listings.append(l)
+            if matches(l):
+                b.matched += 1
+        return listings
+
+    def report(phase: str):
+        if progress:
+            known = sum(b.total or 0 for b in leaves)
+            progress({"phase": phase, "pages": pages, "budget": budget, "loaded": len(seen),
+                      "bands": len(leaves) + len(queue), "known_total": known,
+                      "open": len(queue)})
+
+    # 1) Zerlegen, bis jedes Teilstück unter der Grenze liegt (Seite 1 jedes Teilstücks)
+    while queue and pages < budget:
+        if cancelled():
+            stopped = "abgebrochen"
+            break
+        b = queue.popleft()
+        listings = fetch(b, 1)
+        if (b.total or 0) >= CAP:
+            price_parts = _split_price(b, [l.price for l in listings])
+            parts = price_parts or _split_condition(b, query.conditions)
+            if parts:
+                if price_parts:
+                    # bereits geladene Inserate dem passenden Preisband zuordnen
+                    for l in b.listings:
+                        for p in parts:
+                            if l.price >= p.lo and (p.hi is None or l.price <= p.hi):
+                                p.listings.append(l)
+                                if matches(l):
+                                    p.matched += 1
+                                break
+                else:
+                    # Zustand steht nicht eindeutig im Inserat: Teilstücke laden sie neu
+                    seen.difference_update(l.id for l in b.listings)
+                queue.extend(parts)
+                report("teilt die Suche auf")
+                continue
+            b.capped = True
+        leaves.append(b)
+        report("teilt die Suche auf")
+
+    # nicht mehr zerlegte Teilstücke (Budget aufgebraucht) zählen als "mindestens 960"
+    for b in queue:
+        b.capped = True
+        b.total = b.total or CAP
+        leaves.append(b)
+
+    # 2) Restliche Seiten gleichmäßig über die Teilstücke verteilen (größte Lücke zuerst)
+    def remaining(b: Band) -> int:
+        return max(0, min(b.total_pages, MAX_PAGES) - b.pages_loaded) if b.pages_loaded else 0
+
+    while pages < budget and not stopped:
+        if cancelled():
+            stopped = "abgebrochen"
+            break
+        open_bands = [b for b in leaves if remaining(b) > 0]
+        if not open_bands:
+            break
+        # Teilstück mit dem kleinsten geladenen Anteil zuerst
+        b = min(open_bands, key=lambda x: len(x.listings) / max(1, x.total or 1))
+        got = fetch(b, b.pages_loaded + 1)
+        if len(got) < PER_PAGE:
+            b.total_pages = b.pages_loaded
+        report("lädt alle Seiten")
+
+    if pages >= budget and (queue or any(remaining(b) for b in leaves)):
+        stopped = stopped or "budget"
+
+    weights: dict[int, float] = {}
+    out: list[Listing] = []
+    for b in leaves:
+        w = b.weight
+        for l in b.listings:
+            if l.id not in weights and matches(l):
+                weights[l.id] = max(1.0, w)
+                out.append(l)
+    population = round(sum((b.total or 0) * (b.matched / len(b.listings) if b.listings else 0) for b in leaves))
+    population = max(population, len(out))
+    exact = not any(b.capped for b in leaves)
+    complete = exact and all(remaining(b) == 0 for b in leaves)
+    return CrawlResult(bands=leaves, listings=out, weights=weights, population=population,
+                       population_exact=exact, raw_total=sum(b.total or 0 for b in leaves),
+                       pages=pages, complete=complete, stopped_reason=stopped)
+
+
+def weighted_stats(prices_weights: list[tuple[float, float]]) -> dict:
+    """Gewichteter Durchschnitt, Median und Quartile (Gewicht = vertretene Inserate)."""
+    pw = sorted((p, w) for p, w in prices_weights if p > 0 and w > 0)
+    if not pw:
+        return {"count": 0, "mean": None, "median": None, "p25": None, "p75": None, "mean_clean": None,
+                "min": None, "max": None, "outliers": 0}
+    total = sum(w for _, w in pw)
+
+    def q(frac: float) -> float:
+        acc = 0.0
+        for p, w in pw:
+            acc += w
+            if acc >= frac * total:
+                return p
+        return pw[-1][0]
+
+    mean = sum(p * w for p, w in pw) / total
+    p25, p75 = q(0.25), q(0.75)
+    iqr = p75 - p25
+    clean = [(p, w) for p, w in pw if p25 - 1.5 * iqr <= p <= p75 + 1.5 * iqr] or pw
+    ct = sum(w for _, w in clean)
+    return {"count": len(pw), "mean": round(mean, 2), "median": round(q(0.5), 2),
+            "p25": round(p25, 2), "p75": round(p75, 2),
+            "mean_clean": round(sum(p * w for p, w in clean) / ct, 2),
+            "min": pw[0][0], "max": pw[-1][0], "outliers": len(pw) - len(clean)}
+
+
+def weighted_histogram(prices_weights: list[tuple[float, float]], bins: int = 24) -> list[dict]:
+    from .analysis import _nice_width, _quantile
+    vals = sorted(p for p, _ in prices_weights)
+    if not vals:
+        return []
+    top = _quantile(vals, 0.95) or vals[-1] or 1.0
+    width = _nice_width(top / bins)
+    n = max(1, math.ceil(top / width))
+    counts = [0.0] * n
+    for p, w in prices_weights:
+        counts[min(n - 1, int(p // width))] += w
+    return [{"from": round(i * width, 2),
+             "to": None if i == n - 1 and vals[-1] >= n * width else round((i + 1) * width, 2),
+             "count": round(c)} for i, c in enumerate(counts)]

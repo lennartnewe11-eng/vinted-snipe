@@ -21,7 +21,8 @@ Hintergrund alle 2 Minuten auf neue Inserate. Die Daten liegen in `~/.vinted-sni
 
 1. **Suche** – mehrere Begriffe, Marken und Kategorien auf einmal eingeben (z. B. Marken
    *Nike, Adidas*, Begriff *sneaker*, Kategorie *Herren › Sneaker*). Marken × Begriffe werden zu
-   einzelnen Abfragen kombiniert. Du siehst Durchschnitt, Durchschnitt ohne Ausreißer, Median,
+   einzelnen Abfragen kombiniert. Marken werden über Vinteds exakten Markenfilter gesucht, nicht
+   nur als Suchwort. Du siehst Durchschnitt, Durchschnitt ohne Ausreißer, Median,
    Preisverteilung und die Werte je Abfrage.
 2. **Als Feed-Quelle speichern** – ab dann fragt der Feed diese Suche dauerhaft unter
    „Neueste“ ab. Deine letzten Suchen und oft angeklickte Marken beobachtet er automatisch mit.
@@ -35,9 +36,32 @@ Hintergrund alle 2 Minuten auf neue Inserate. Die Daten liegen in `~/.vinted-sni
 4. **♡ Merken / ✕ Ausblenden / Anklicken** – jede Aktion verbessert den Feed. Was der Feed
    gelernt hat, siehst du unter „Profil & Quellen“ (und kannst es zurücksetzen).
 
-Filter im Feed: Mindest-Preisvorteil, Upload-Zeitraum (1 Std. bis 3 Tage), Mindest-Likes,
+Filter im Feed: Abstand zum Median ähnlicher Inserate (mindestens und höchstens, z. B.
+30–70 % darunter), „🔥 Nur mit Vinted-Flamme“, Upload-Zeitraum (1 Std. bis 3 Tage), Mindest-Likes,
 Höchstpreis, Größen, „nur gefragte“, verdächtig billige, gepushte, gewerbliche oder beworbene
 Inserate ausblenden. Optional gibt es eine Browser-Benachrichtigung bei neuen Deals.
+
+## Gründlichkeit: möglichst nah an alle Inserate
+
+Vinted liefert pro Suche höchstens **960 Inserate** (10 Seiten à 96), egal wie viele es gibt.
+Damit Durchschnitt und Median trotzdem für *alle* Inserate stimmen, teilt das Tool große Suchen
+automatisch in Preisbänder auf (z. B. 0–12 €, 12–20 €, …) und, wo nötig, zusätzlich nach Zustand,
+bis jedes Teil unter der Grenze liegt. Aus jedem Teil werden Inserate geladen, und die Statistik
+wird nach der Größe jedes Teils hochgerechnet. Die Kachel „Abdeckung“ zeigt, wie viel davon
+wirklich geladen wurde.
+
+| Gründlichkeit | Seitenabrufe je Abfrage | Dauer ca. |
+|---|---|---|
+| Schnell | 2 | 3 s |
+| Gründlich (Standard) | 30 | 45 s |
+| Sehr gründlich | 100 | 2–3 Min. |
+| Maximal | 400 | 7–10 Min. |
+
+Kleine Suchen (unter einigen tausend Inseraten) werden ab „Gründlich“ oft komplett geladen.
+Breite Suchen wie *ralph lauren* haben über 50.000 Inserate; sie komplett zu laden würde eine
+Stunde und mehr dauern und Vinted riskieren lassen, dass es blockiert. Die hochgerechneten Werte
+bilden aber auch dann die ganze Menge ab. Eine laufende Suche lässt sich abbrechen; das
+Zwischenergebnis bleibt erhalten.
 
 ## Likes, Flamme und Angebote
 

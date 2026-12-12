@@ -114,6 +114,12 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
 .badge.sus { background: var(--warning-bg); color: var(--warning-ink); }
 .badge.hot { background: var(--hot-bg); color: var(--hot-ink); }
 .badge.new { background: var(--series-1); color: #fff; }
+.badge.likes { background: var(--surface-1); color: var(--hot-ink); }
+.progress { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; margin: 10px 0 6px; }
+.progress i { display: block; height: 100%; width: 0; background: var(--series-1); border-radius: 4px; transition: width .4s ease; }
+.tile.cov .value { color: var(--series-1); }
+.range2 { display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: 13px; }
+.card .price .disc small { font-weight: 500; color: var(--text-secondary); font-size: 11px; }
 .actions { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 6px; z-index: 2; }
 .actions button { width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--surface-1); color: var(--text-primary); cursor: pointer; font-size: 15px; box-shadow: 0 1px 4px rgba(0,0,0,.2); display: grid; place-items: center; }
 .actions button.on { color: #dc3c3d; }
@@ -170,9 +176,10 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
   <section class="tab active" id="tab-feed">
     <form class="panel" id="feedFilters" onsubmit="return false" autocomplete="off">
       <div class="row">
-        <label class="field">Mind. unter Vergleichspreis
-          <span><input type="range" name="min_discount" min="0" max="80" step="5" value="20"> <span class="range-val" data-for="min_discount">20 %</span></span>
-        </label>
+        <div class="field">Unter Median ähnlicher Inserate
+          <span class="range2">mind. <select name="min_discount" title="Mindestens so viel unter dem Median"><option value="">egal</option><option value="0">0 %</option><option value="10">10 %</option><option value="15">15 %</option><option value="20" selected>20 %</option><option value="25">25 %</option><option value="30">30 %</option><option value="40">40 %</option><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option></select>
+          bis höchstens <select name="max_discount" title="Höchstens so viel unter dem Median – blendet extrem billige (oft Fakes/Platzhalter) aus"><option value="">egal</option><option value="20">20 %</option><option value="30">30 %</option><option value="40">40 %</option><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option><option value="80">80 %</option><option value="90">90 %</option></select></span>
+        </div>
         <label class="field">Hochgeladen in den letzten
           <select name="max_age_h"><option value="1">1 Std.</option><option value="3">3 Std.</option><option value="6">6 Std.</option><option value="24" selected>24 Std.</option><option value="72">3 Tagen</option></select>
         </label>
@@ -192,7 +199,8 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
         </label>
       </div>
       <div class="row">
-        <label class="check"><input type="checkbox" name="only_hot"> Nur gefragte (Likes/Angebote)</label>
+        <label class="check" title="Nur Inserate, die Vinted selbst mit der Flamme bzw. dem Angebots-Hinweis markiert"><input type="checkbox" name="only_flame"> 🔥 Nur mit Vinted-Flamme <span class="hint" id="flameInfo"></span></label>
+        <label class="check" title="Vinted-Flamme oder eigene Messung: mind. 3 Likes und 6 Likes pro Stunde seit Upload"><input type="checkbox" name="only_hot"> Nur gefragte (Flamme oder schnell viele Likes)</label>
         <label class="check"><input type="checkbox" name="hide_suspicious" checked> „Verdächtig billig“ ausblenden</label>
         <label class="check"><input type="checkbox" name="hide_pushed"> Gepushte/alte ausblenden</label>
         <label class="check"><input type="checkbox" name="hide_business"> Gewerbliche ausblenden</label>
@@ -218,8 +226,13 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
       <div class="row">
         <div class="field grow">Kategorien <div class="tags" data-tags="categories" data-placeholder="tippen, z. B. Sneaker, Jeans …"></div></div>
         <label class="field">Land <select name="domain" id="domainSel"></select></label>
-        <label class="field">Seiten je Abfrage
-          <select name="pages"><option>1</option><option selected>2</option><option>3</option><option>5</option></select>
+        <label class="field">Gründlichkeit
+          <select name="depth" title="Vinted liefert pro Suche höchstens 960 Inserate. Gründlichere Stufen teilen die Suche in Preisbänder auf und kommen so an viel mehr Inserate heran.">
+            <option value="schnell">Schnell: neueste ~190 je Abfrage (~5 s)</option>
+            <option value="gruendlich" selected>Gründlich: bis ~2.900 je Abfrage (~45 s)</option>
+            <option value="sehr_gruendlich">Sehr gründlich: bis ~9.600 je Abfrage (~2,5 Min.)</option>
+            <option value="maximal">Maximal: bis ~38.000 je Abfrage (~10 Min.)</option>
+          </select>
         </label>
       </div>
       <div class="row">
@@ -239,29 +252,41 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
         <span class="hint" id="searchInfo"></span>
       </div>
     </form>
+    <section class="panel" id="progressPanel" hidden>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong id="progressTitle">Lade …</strong>
+        <button class="secondary" id="cancelSearch" type="button">Abbrechen und Zwischenstand zeigen</button>
+      </div>
+      <div class="progress"><i id="progressBar"></i></div>
+      <div class="hint" id="progressText"></div>
+    </section>
     <section class="panel" id="statsPanel" hidden>
       <h2>Preisübersicht</h2>
       <div class="tiles" id="tiles"></div>
       <div class="chart-wrap" id="chartWrap">
         <div class="chart-head">
           <strong style="font-size:13px">Preisverteilung</strong>
-          <div class="legend"><span><i style="background:var(--series-1)"></i>Inserate</span><span><i class="line"></i>Median</span></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Inserate (hochgerechnet)</span><span><i class="line"></i>Median</span></div>
         </div>
         <svg id="chart" width="100%" height="190" role="img" aria-label="Histogramm der Preise"></svg>
         <div class="tooltip" id="tooltip"></div>
       </div>
+      <p class="hint" id="coverageNote" style="margin:10px 0 0"></p>
       <details style="margin-top:10px" open><summary class="hint">Je Abfrage</summary><table class="small" id="sourceTable"></table></details>
     </section>
     <form class="panel" id="searchFilters" hidden onsubmit="return false" autocomplete="off">
       <div class="row">
-        <label class="field">Mind. unter Vergleichspreis
-          <span><input type="range" name="min_discount" min="0" max="80" step="5" value="0"> <span class="range-val" data-for="min_discount">0 %</span></span>
-        </label>
+        <div class="field">Unter Median ähnlicher Inserate
+          <span class="range2">mind. <select name="min_discount" title="Mindestens so viel unter dem Median"><option value="" selected>egal</option><option value="0">0 %</option><option value="10">10 %</option><option value="15">15 %</option><option value="20">20 %</option><option value="25">25 %</option><option value="30">30 %</option><option value="40">40 %</option><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option></select>
+          bis höchstens <select name="max_discount" title="Höchstens so viel unter dem Median – blendet extrem billige (oft Fakes/Platzhalter) aus"><option value="">egal</option><option value="20">20 %</option><option value="30">30 %</option><option value="40">40 %</option><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option><option value="80">80 %</option><option value="90">90 %</option></select></span>
+        </div>
         <label class="field">Max. Preis <input type="number" name="max_price" min="0" placeholder="–"></label>
         <label class="field">Sortierung
           <select name="sort"><option value="score">Empfohlen</option><option value="discount">Größter Preisvorteil</option><option value="newest">Neueste</option><option value="likes">Likes pro Stunde</option><option value="price">Preis</option></select>
         </label>
         <label class="check"><input type="checkbox" name="hide_suspicious" checked> „Verdächtig billig“ ausblenden</label>
+        <label class="check"><input type="checkbox" name="only_flame"> 🔥 Nur mit Vinted-Flamme</label>
+        <label class="check"><input type="checkbox" name="only_hot"> Nur gefragte</label>
       </div>
     </form>
     <div class="results-head"><h2 id="searchTitle"></h2></div>
@@ -450,8 +475,9 @@ function cardHtml(it) {
       <div class="img"><img loading="lazy" src="${esc(it.image)}" alt="">
         <div class="badges">
           ${isNew ? '<span class="badge new">NEU</span>' : ''}
-          ${it.is_hot ? `<span class="badge hot">🔥 ${it.offers ? it.offers + ' Angebote' : 'gefragt'}</span>` : ''}
-          ${d != null && d >= 15 ? `<span class="badge deal">✓ ${discTxt}</span>` : ''}
+          ${it.vinted_flame ? `<span class="badge hot" title="${esc(it.demand_text || 'Von Vinted als gefragt markiert')}">🔥 ${it.offers ? it.offers + ' Angebote' : 'Vinted: gefragt'}</span>` : ''}
+          ${!it.vinted_flame && it.many_likes ? '<span class="badge likes" title="Eigene Messung: schnell viele Likes seit dem Upload">♥ viele Likes</span>' : ''}
+          ${d != null && d >= 15 ? `<span class="badge deal" title="unter dem Median ähnlicher Inserate">✓ ${discTxt}</span>` : ''}
           ${it.suspicious ? '<span class="badge sus" title="Sehr viel billiger als üblich: oft Platzhalterpreis, Fake, Defekt, Kindergröße oder nur Zubehör">⚠ prüfen</span>' : ''}
           ${it.upload_note ? `<span class="badge" title="Die Inserats-ID ist deutlich älter als der Upload: wurde gepusht oder neu eingestellt">${esc(it.upload_note)}</span>` : ''}
           ${it.business ? '<span class="badge">gewerblich</span>' : ''}
@@ -459,13 +485,13 @@ function cardHtml(it) {
       </div>
       <div class="scorebar" title="Gesamtbewertung ${it.score}/100"><i style="width:${Math.max(3, Math.min(100, it.score))}%"></i></div>
       <div class="body">
-        <div class="price"><b>${fmt(it.price, cur)}</b><span class="disc${d != null && d < 0 ? ' neg' : ''}">${discTxt}</span></div>
+        <div class="price"><b>${fmt(it.price, cur)}</b><span class="disc${d != null && d < 0 ? ' neg' : ''}">${discTxt}${d != null ? ` <small>${d >= 0 ? 'unter' : 'über'} Median</small>` : ''}</span></div>
         <div class="title" title="${esc(it.title)}">${esc(it.title)}</div>
         <div class="sub">${sub}</div>
         <div class="ref">${refTxt}</div>
         <div class="pulse">
           <span>${age(it.age_min)}</span>
-          <span class="${it.is_hot ? 'hotv' : ''}">♥ ${it.favs || 0}${it.favs ? ` · ${lph.toLocaleString('de-DE', { maximumFractionDigits: 1 })}/Std.` : ''}</span>
+          <span class="${it.many_likes || it.vinted_flame ? 'hotv' : ''}">♥ ${it.favs || 0}${it.favs ? ` · ${lph.toLocaleString('de-DE', { maximumFractionDigits: 1 })}/Std.` : ''}</span>
           ${it.likes_gained > 0 ? `<span title="seit dem ersten Abruf dazugekommen">+${it.likes_gained} neu</span>` : ''}
         </div>
         ${(why.length || me.length) ? `<div class="why">${why.map(esc).join(' · ')}${why.length && me.length ? ' · ' : ''}${me.length ? `<span class="me">passt zu dir: ${me.map(esc).join(', ')}</span>` : ''}</div>` : ''}
@@ -515,9 +541,9 @@ async function loadFeed() {
   const v = formValues(feedForm);
   localStorage.setItem('vs-feed-filters', JSON.stringify(v));
   syncRangeLabels(feedForm);
-  const p = new URLSearchParams({ sort: v.sort, min_discount: v.min_discount, max_age_h: v.max_age_h, min_likes: v.min_likes,
-    max_price: v.max_price, sizes: v.sizes });
-  for (const k of ['only_hot', 'hide_suspicious', 'hide_pushed', 'hide_business', 'hide_promoted']) if (v[k]) p.set(k, '1');
+  const p = new URLSearchParams({ sort: v.sort, min_discount: v.min_discount, max_discount: v.max_discount, max_age_h: v.max_age_h,
+    min_likes: v.min_likes, max_price: v.max_price, sizes: v.sizes });
+  for (const k of ['only_hot', 'only_flame', 'hide_suspicious', 'hide_pushed', 'hide_business', 'hide_promoted']) if (v[k]) p.set(k, '1');
   try {
     const data = await api('/api/feed?' + p);
     showError(null);
@@ -533,13 +559,16 @@ async function loadFeed() {
       new Notification(`${newOnes.length} neue Deals`, { body: `${best.title} – ${fmt(best.price, best.currency)}${best.discount_pct ? ` (−${Math.round(best.discount_pct)} %)` : ''}`, icon: best.image });
     }
     const st = data.status;
+    $('#flameInfo').textContent = `(${st.flames_24h} in 24 Std. erkannt)`;
     $('#feedTitle').textContent = `${data.matching} Treffer`;
     $('#feedHint').textContent = `${data.tracked} neue Inserate aus ${st.active_sources.length} Quellen im Zeitraum` + (freshIds.size ? ` · ${freshIds.size} neu seit dem Öffnen` : '');
     const grid = $('#feedGrid');
     if (!st.active_sources.length) {
       grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Noch keine Quellen. Lege im Tab <b>Suche</b> Begriffe, Marken und Kategorien an und klicke „Als Feed-Quelle speichern“. Oder suche einfach etwas: Der Feed beobachtet deine letzten Suchen dann automatisch.</div>`;
+    } else if (!items.length && v.only_flame && !st.flames_24h) {
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Bisher hat Vinted bei keinem beobachteten Inserat die Flamme mitgeliefert.${st.logged_in ? ' Warte ein paar Runden ab – die Flamme bekommen nur wenige, sehr gefragte Inserate.' : ' Ohne Login zeigt Vinted sie in der Regel nicht an. Trage unter <b>Profil &amp; Quellen</b> dein Vinted-Cookie ein, oder nutze stattdessen „Nur gefragte“ (schnell viele Likes).'}</div>`;
     } else if (!items.length) {
-      grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${st.last_cycle ? 'Gerade keine Treffer mit diesen Filtern. Senke den Mindest-Preisvorteil oder erweitere den Zeitraum.' : 'Die erste Runde läuft. Die ersten Inserate erscheinen in wenigen Sekunden.'}</div>`;
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${st.last_cycle ? 'Gerade keine Treffer mit diesen Filtern. Senke den Mindestabstand zum Median, erhöhe den Höchstabstand oder erweitere den Zeitraum.' : 'Die erste Runde läuft. Die ersten Inserate erscheinen in wenigen Sekunden.'}</div>`;
     } else grid.innerHTML = items.map(cardHtml).join('');
   } catch (e) { showError(e); }
   feedBusy = false;
@@ -592,17 +621,37 @@ function currentSpec() {
     domain: f.domain.value, name: f.name.value.trim(),
   };
 }
+let searchJob = null;
 $('#searchBtn').onclick = async () => {
   const btn = $('#searchBtn'); showError(null);
   const spec = currentSpec();
   if (!spec.terms.length && !spec.brands.length && !spec.categories.length) return showError(new Error('Bitte mindestens einen Begriff, eine Marke oder eine Kategorie angeben.'));
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Lade …';
+  $('#progressPanel').hidden = false; $('#progressBar').style.width = '0';
+  $('#progressTitle').textContent = 'Suche startet …'; $('#progressText').textContent = '';
   try {
-    searchData = await api('/api/search', { spec, pages: +searchForm.elements.pages.value });
-    renderSearch();
+    const { job } = await api('/api/search', { spec, depth: searchForm.elements.depth.value });
+    searchJob = job;
+    while (searchJob === job) {
+      await new Promise(r => setTimeout(r, 1000));
+      const st = await api('/api/search/status?job=' + job);
+      if (st.status === 'running') { renderProgress(st.progress); continue; }
+      if (st.status === 'error') throw new Error(st.error);
+      searchData = st.result; renderSearch(); break;
+    }
   } catch (e) { showError(e); }
-  btn.disabled = false; btn.textContent = 'Suchen';
+  if (!searchJob || btn.disabled) { btn.disabled = false; btn.textContent = 'Suchen'; }
+  $('#progressPanel').hidden = true;
 };
+function renderProgress(p) {
+  if (!p || !p.budget) return;
+  const pct = Math.min(100, Math.round(100 * p.pages / p.budget));
+  $('#progressBar').style.width = pct + '%';
+  $('#progressTitle').textContent = `Abfrage ${p.source} von ${p.sources}: ${p.label} – ${p.phase}`;
+  const known = p.known_total ? ` · Vinted-Treffer bisher erfasst: ${fmtShort(p.known_total)}${p.open ? '+' : ''}` : '';
+  $('#progressText').textContent = `${fmtShort(p.pages)} von max. ${fmtShort(p.budget)} Seiten · ${fmtShort(p.loaded)} Inserate in dieser Abfrage geladen${known}`;
+}
+$('#cancelSearch').onclick = () => { if (searchJob) api('/api/search/cancel', { job: searchJob }); $('#progressTitle').textContent = 'Wird abgebrochen …'; };
 $('#saveSourceBtn').onclick = async () => {
   const spec = currentSpec();
   if (!spec.terms.length && !spec.brands.length && !spec.categories.length) return showError(new Error('Bitte mindestens einen Begriff, eine Marke oder eine Kategorie angeben.'));
@@ -616,14 +665,26 @@ function renderSearch() {
   if (!searchData) return;
   const d = searchData, s = d.stats, cur = d.currency;
   $('#statsPanel').hidden = false; searchFilters.hidden = false;
+  const cov = d.population ? Math.min(100, 100 * d.loaded / d.population) : 100;
+  const covTxt = cov >= 99.5 ? '100 %' : cov >= 10 ? Math.round(cov) + ' %' : cov.toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' %';
+  const popTxt = (d.population_exact ? '' : 'mind. ') + fmtShort(d.population);
+  const weighted = !d.complete;
   $('#tiles').innerHTML = [
-    ['Durchschnittspreis', fmt(s.mean, cur), `aus ${s.count} Inseraten`],
-    ['Durchschnitt ohne Ausreißer', fmt(s.mean_clean, cur), `${s.outliers} Ausreißer entfernt`],
-    ['Median', fmt(s.median, cur), 'Hälfte ist günstiger'],
+    ['Abdeckung', covTxt, d.complete ? `alle ${fmtShort(d.loaded)} Inserate geladen` : `${fmtShort(d.loaded)} von ${popTxt} Inseraten`, 'cov'],
+    ['Durchschnittspreis' + (weighted ? ' (hochgerechnet)' : ''), fmt(s.mean, cur), `aus ${fmtShort(s.count)} geladenen Inseraten`],
+    ['Ohne Ausreißer', fmt(s.mean_clean, cur), `${fmtShort(s.outliers)} Ausreißer entfernt`],
+    ['Median' + (weighted ? ' (hochgerechnet)' : ''), fmt(s.median, cur), 'Hälfte ist günstiger'],
     ['Typische Spanne', s.p25 == null ? '–' : `${fmtShort(s.p25)}–${fmtShort(s.p75)}`, 'mittlere 50 % der Preise'],
-  ].map(([l, v, sub]) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join('');
-  $('#sourceTable').innerHTML = '<tr><th>Abfrage</th><th>geladen</th><th>passend</th><th>Durchschnitt</th><th>Median</th><th>auf Vinted</th></tr>' +
-    d.per_source.map(p => `<tr><td>${esc(p.label)}</td><td>${p.fetched}</td><td>${p.matched}</td><td>${fmt(p.mean, cur)}</td><td>${fmt(p.median, cur)}</td><td>${p.total_on_vinted ? fmtShort(p.total_on_vinted) : '–'}</td></tr>`).join('');
+  ].map(([l, v, sub, cls]) => `<div class="tile ${cls || ''}"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join('');
+  $('#coverageNote').innerHTML = d.complete
+    ? 'Alle passenden Inserate wurden geladen – Durchschnitt und Median beziehen sich auf die komplette Grundgesamtheit.'
+    : `Vinted zeigt pro Suche höchstens 960 Inserate. Das Tool hat die Suche deshalb in Preisbänder (und, wo nötig, nach Zustand) aufgeteilt und aus jedem Teil Inserate geladen. Durchschnitt und Median sind nach der Größe jedes Teils <b>hochgerechnet</b> und spiegeln damit alle ${popTxt} Inserate wider, nicht nur die geladenen.` +
+      (d.population_exact ? '' : ' „mind.“: Einige Preisbänder lagen noch über der Grenze; eine höhere Gründlichkeit zerlegt sie weiter.') +
+      (d.cancelled ? ' <b>Die Suche wurde abgebrochen, dies ist der Zwischenstand.</b>' : '');
+  $('#sourceTable').innerHTML = '<tr><th>Abfrage</th><th>Inserate auf Vinted</th><th>geladen</th><th>Abdeckung</th><th>Durchschnitt</th><th>Median</th></tr>' +
+    d.per_source.map(p => `<tr><td>${esc(p.label)}${p.exact_brand ? ' <span class="origin" title="Vinted-Markenfilter statt Textsuche">exakte Marke</span>' : ''}</td>
+      <td>${p.exact ? '' : 'mind. '}${fmtShort(p.population)}</td><td>${fmtShort(p.loaded)}</td>
+      <td>${p.population ? Math.min(100, Math.round(100 * p.loaded / p.population)) : 100} %</td><td>${fmt(p.mean, cur)}</td><td>${fmt(p.median, cur)}</td></tr>`).join('');
   renderChart(d.histogram, s.median, cur);
   renderSearchResults();
 }
@@ -634,12 +695,15 @@ function renderSearchResults() {
   const sorters = { score: (a, b) => b.score - a.score, discount: (a, b) => (b.discount_pct ?? -999) - (a.discount_pct ?? -999),
     newest: (a, b) => a.age_min - b.age_min, likes: (a, b) => b.likes_per_hour - a.likes_per_hour, price: (a, b) => a.price - b.price };
   const items = searchData.items.filter(i =>
-    (+v.min_discount === 0 || (i.discount_pct ?? -1) >= +v.min_discount) &&
+    (v.min_discount === '' || (i.discount_pct != null && i.discount_pct >= +v.min_discount)) &&
+    (v.max_discount === '' || (i.discount_pct != null && i.discount_pct <= +v.max_discount)) &&
+    (!v.only_flame || i.vinted_flame) && (!v.only_hot || i.is_hot) &&
     (v.max_price === '' || i.price <= +v.max_price) &&
     (!v.hide_suspicious || !i.suspicious) &&
     (!sizes.size || sizes.has(String(i.size || '').toLowerCase().replace(',', '.')))
   ).sort(sorters[v.sort]);
-  $('#searchTitle').textContent = `${items.length} Inserate · ${searchData.label}`;
+  const more = searchData.items_total > searchData.items.length ? ` (die besten ${fmtShort(searchData.items.length)} von ${fmtShort(searchData.items_total)} geladenen)` : '';
+  $('#searchTitle').textContent = `${fmtShort(items.length)} Inserate${more} · ${searchData.label}`;
   $('#searchGrid').innerHTML = items.slice(0, 400).map(cardHtml).join('') || '<div class="empty" style="grid-column:1/-1">Keine Treffer mit diesen Filtern.</div>';
 }
 searchFilters.addEventListener('input', renderSearchResults);
@@ -671,7 +735,7 @@ function renderChart(bins, ref, cur) {
   const tip = $('#tooltip');
   $$('rect[data-i]', svg).forEach(r => {
     r.addEventListener('mousemove', ev => { const b = bins[+r.dataset.i];
-      tip.innerHTML = `<strong>${b.count}</strong> Inserate<br>${b.to == null ? 'ab ' + fmt(b.from, cur) : fmt(b.from, cur) + ' – ' + fmt(b.to, cur)}`;
+      tip.innerHTML = `ca. <strong>${fmtShort(b.count)}</strong> Inserate<br>${b.to == null ? 'ab ' + fmt(b.from, cur) : fmt(b.from, cur) + ' – ' + fmt(b.to, cur)}`;
       tip.style.display = 'block'; const box = $('#chartWrap').getBoundingClientRect();
       tip.style.left = Math.min(ev.clientX - box.left + 12, box.width - 140) + 'px'; tip.style.top = (ev.clientY - box.top - 40) + 'px'; });
     r.addEventListener('mouseleave', () => tip.style.display = 'none');

@@ -25,6 +25,9 @@ el los las y con para nuevo nueva
 damen herren frauen manner kinder women men woman man unisex
 """.split())
 
+MAX_POSTINGS = 2500
+MAX_CANDIDATES = 4000
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
@@ -75,7 +78,14 @@ class PriceIndex:
         rare = sorted(ts, key=lambda t: -self.idf.get(t, 0))[:4]
         cand: set[int] = set()
         for t in rare:
-            cand |= self.inv.get(t, set())
+            post = self.inv.get(t, set())
+            if len(post) > MAX_POSTINGS and cand:
+                continue          # sehr häufiges Wort bringt kaum Information
+            if len(post) > MAX_POSTINGS:
+                post = set(list(post)[:MAX_POSTINGS])
+            cand |= post
+            if len(cand) > MAX_CANDIDATES:
+                break
         cand.discard(l["id"])
         scored = []
         for cid in cand:

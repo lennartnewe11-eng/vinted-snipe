@@ -6,11 +6,12 @@ import json
 import threading
 import time
 import urllib.parse
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .feed import DEFAULT_CONFIG, FeedEngine, SORTS
+from .feed import DEFAULT_CONFIG, DEPTHS, FeedEngine, SORTS
 from .scraper import CONDITIONS, DOMAINS, VintedError, query_from_vinted_url
 from .store import DEFAULT_DB, Store
 
@@ -22,8 +23,36 @@ class App:
         self.store = Store(db_path)
         self.engine = FeedEngine(self.store, delay=delay)
         self._cat_lock = threading.Lock()
+        self.jobs: dict[str, dict] = {}
         if start_feed:
             self.engine.start()
+
+    def start_search(self, spec: dict, depth: str) -> str:
+        """Startet eine Suche im Hintergrund; Fortschritt über /api/search/status."""
+        for j in self.jobs.values():
+            if j["status"] == "running":
+                j["cancel"] = True        # nur eine Suche gleichzeitig
+        job_id = uuid.uuid4().hex[:10]
+        job = {"id": job_id, "status": "running", "progress": {}, "result": None, "error": None,
+               "cancel": False, "started": time.time()}
+        self.jobs[job_id] = job
+
+        def work():
+            try:
+                job["result"] = self.engine.search(
+                    spec, depth=depth, progress=lambda p: job.__setitem__("progress", p),
+                    cancelled=lambda: job["cancel"])
+                job["status"] = "done"
+            except (ValueError, VintedError) as e:
+                job["error"], job["status"] = str(e), "error"
+            except Exception as e:   # unerwartet: trotzdem melden
+                job["error"], job["status"] = f"Interner Fehler: {e}", "error"
+                raise
+        threading.Thread(target=work, name=f"search-{job_id}", daemon=True).start()
+        # alte Jobs aufräumen
+        for k in [k for k, j in self.jobs.items() if time.time() - j["started"] > 3600]:
+            del self.jobs[k]
+        return job_id
 
     def categories(self, domain: str) -> list[dict]:
         key = f"categories:{domain}"
@@ -40,12 +69,14 @@ def _filters(params: dict) -> dict:
     g = lambda k: (params.get(k) or [""])[0]
     return {
         "min_discount": g("min_discount"),
+        "max_discount": g("max_discount"),
         "max_age_h": g("max_age_h") or 24,
         "max_price": g("max_price"),
         "min_likes": g("min_likes"),
         "sizes": g("sizes"),
         "conditions": [c for c in params.get("cond", []) if c in CONDITIONS],
         "only_hot": g("only_hot") in ("1", "true"),
+        "only_flame": g("only_flame") in ("1", "true"),
         "hide_business": g("hide_business") in ("1", "true"),
         "hide_promoted": g("hide_promoted") in ("1", "true"),
         "hide_pushed": g("hide_pushed") in ("1", "true"),
@@ -99,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         elif u.path == "/api/meta":
             self._json(200, {"domains": {k: {"host": h, "currency": c} for k, (h, c) in DOMAINS.items()},
-                             "conditions": list(CONDITIONS), "sorts": list(SORTS)})
+                             "conditions": list(CONDITIONS), "sorts": list(SORTS), "depths": DEPTHS})
         elif u.path == "/api/categories":
             self._run(lambda: self.app.categories(g("domain", "de")))
         elif u.path == "/api/feed":
@@ -112,6 +143,12 @@ class Handler(BaseHTTPRequestHandler):
             self._run(lambda: eng.profile().summary())
         elif u.path == "/api/status":
             self._json(200, eng.public_status())
+        elif u.path == "/api/search/status":
+            job = self.app.jobs.get(g("job"))
+            if not job:
+                self._json(404, {"error": "Suche nicht gefunden"})
+            else:
+                self._json(200, {k: v for k, v in job.items() if k != "cancel"})
         elif u.path == "/api/history":
             self._run(lambda: {"history": self.app.store.fav_history(int(g("id")))})
         else:
@@ -129,7 +166,14 @@ class Handler(BaseHTTPRequestHandler):
                     spec = {**spec, "terms": [q.text] if q.text else spec.get("terms", []),
                             "domain": q.domain, "conditions": q.conditions,
                             "categories": [{"id": int(c), "title": c} for c in q.extra_params.get("catalog[]", [])]}
-                return eng.search(spec, pages=max(1, min(5, int(body.get("pages") or 2))))
+                return {"job": self.app.start_search(spec, body.get("depth") or "schnell")}
+            self._run(run)
+        elif u.path == "/api/search/cancel":
+            def run():
+                job = self.app.jobs.get(self._body().get("job"))
+                if job:
+                    job["cancel"] = True
+                return {"ok": True}
             self._run(run)
         elif u.path == "/api/config":
             def run():

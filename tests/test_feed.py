@@ -133,6 +133,23 @@ class StoreAndFeedTest(unittest.TestCase):
         self.assertTrue(top["is_hot"])                     # 6 Likes in 10 Min.
         self.assertEqual(apply_filters(res["items"], {"max_price": 20}), [])
 
+    def test_flame_and_median_range_filters(self):
+        eng = FeedEngine(self.store)
+        spec = {"terms": ["dunk"]}
+        eng.update_config({"sources": [spec], "enabled": False})
+        key = expand_spec(spec)[0].key
+        now = time.time()
+        pool = [L(i, 80) for i in range(1, 10)] + [L(60, 60), L(61, 40), L(62, 10)]
+        self.store.upsert_listings(pool, "de", key, from_new_feed=True, baseline=True, now=now - 600)
+        self.store.update_details(61, hot=1)          # Vinted-Flamme
+        eng.refresh_references()
+        ids = lambda f: sorted(d["id"] for d in eng.feed({"max_age_h": 24, **f})["items"])
+        # 60 € = 25 %, 40 € = 50 %, 10 € = 87,5 % unter Median 80 €
+        self.assertEqual(ids({"min_discount": 20, "max_discount": 60}), [60, 61])
+        self.assertEqual(ids({"min_discount": 40}), [61, 62])
+        self.assertEqual(ids({"only_flame": True}), [61])
+        self.assertEqual(eng.public_status()["flames_24h"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
