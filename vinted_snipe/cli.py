@@ -1,0 +1,131 @@
+"""Kommandozeile: ``python -m vinted_snipe [web|search] ...``"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .analysis import REFERENCES, AnalysisOptions, DisplayFilter, analyze
+from .scraper import CONDITIONS, DOMAINS, SearchQuery, VintedClient, VintedError, query_from_vinted_url
+
+
+def _money(v, cur):
+    return "–" if v is None else f"{v:,.2f} {cur}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def cmd_search(a: argparse.Namespace) -> int:
+    if a.url:
+        query = query_from_vinted_url(a.url)
+    else:
+        if not a.query:
+            print("Fehler: Suchbegriff oder --url angeben.", file=sys.stderr)
+            return 2
+        query = SearchQuery(
+            text=" ".join(a.query), domain=a.domain, price_from=a.price_from,
+            price_to=a.price_to, conditions=a.condition or [], order=a.order,
+        )
+    try:
+        listings, pagination = VintedClient(delay=a.delay).search(query, pages=a.pages)
+    except VintedError as e:
+        print(f"Fehler: {e}", file=sys.stderr)
+        return 1
+
+    result = analyze(listings, AnalysisOptions(
+        query_text=query.text,
+        match_all_words=not a.all_titles,
+        exclude_words=a.exclude.split(",") if a.exclude else [],
+        reference=a.reference,
+        group_by_condition=a.by_condition,
+        min_discount=a.min_discount,
+    ))
+    shown = DisplayFilter(
+        only_deals=not a.all, max_price=a.max_price, hide_promoted=a.no_promoted,
+        hide_business=a.no_business, hide_suspicious=a.no_suspicious,
+        size_contains=a.size or "", brand_contains=a.brand or "",
+    ).apply(result["items"])[: a.limit]
+
+    if a.json:
+        result["items"] = shown
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    s, cur = result["stats"], result["currency"]
+    print(f"\nSuche: {query.text!r} auf {DOMAINS[query.domain][0]}")
+    print(f"Geladen: {result['fetched']} Inserate · ausgewertet: {result['relevant']} "
+          f"(aussortiert: {result['filtered_out']})"
+          + (f" · insgesamt auf Vinted: {pagination.get('total_entries')}" if pagination.get("total_entries") else ""))
+    print(f"  Durchschnitt:               {_money(s['mean'], cur)}")
+    print(f"  Durchschnitt ohne Ausreißer: {_money(s['mean_clean'], cur)}  ({s['outliers']} Ausreißer)")
+    print(f"  Median:                     {_money(s['median'], cur)}")
+    print(f"  Mittlere 50 %:              {_money(s['p25'], cur)} – {_money(s['p75'], cur)}")
+    print(f"  Spanne:                     {_money(s['min'], cur)} – {_money(s['max'], cur)}")
+    if a.by_condition:
+        print("  Nach Zustand (Median):")
+        for cond, st in result["stats_by_condition"].items():
+            print(f"    {cond:<22} {_money(st['median'], cur):>12}  ({st['count']} Inserate)")
+    label = "Treffer" if a.all else f"Deals (≥ {a.min_discount:g} % unter {result['reference_label']})"
+    print(f"\n{label}: {len(shown)}\n")
+    for d in shown:
+        flag = " ⚠ verdächtig billig" if d["suspicious"] else ""
+        promo = " [beworben]" if d["promoted"] else ""
+        disc = d["discount_pct"] or 0
+        print(f"  {_money(d['price'], cur):>11}  {-disc:+5.0f} %  {d['title'][:48]:<48}  "
+              f"{d['brand'][:16]:<16} {d['size'][:8]:<8} {d['condition']}{promo}{flag}")
+        print(f"               {d['url']}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vinted_snipe", description="Findet besonders günstige Vinted-Inserate.")
+    sub = p.add_subparsers(dest="cmd")
+
+    w = sub.add_parser("web", help="Weboberfläche starten (Standard)")
+    w.add_argument("--host", default="127.0.0.1")
+    w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch öffnen")
+    w.add_argument("--delay", type=float, default=1.0, help="Pause zwischen Seitenabrufen (Sek.)")
+
+    s = sub.add_parser("search", help="Suche in der Kommandozeile")
+    s.add_argument("query", nargs="*", help="Suchbegriff, z. B. nike dunk")
+    s.add_argument("--url", help="Vinted-Such-URL mit allen Filtern übernehmen")
+    s.add_argument("--domain", default="de", choices=sorted(DOMAINS))
+    s.add_argument("--pages", type=int, default=3, help="Seiten à 96 Inserate (Standard 3)")
+    s.add_argument("--order", default="newest_first", choices=["newest_first", "relevance"])
+    s.add_argument("--price-from", type=float, help="Preisspanne der Vergleichsbasis: ab")
+    s.add_argument("--price-to", type=float, help="Preisspanne der Vergleichsbasis: bis")
+    s.add_argument("--condition", action="append", choices=sorted(CONDITIONS),
+                   help="Zustand (mehrfach möglich)")
+    s.add_argument("--exclude", help="Wörter ausschließen, kommagetrennt (z. B. kinder,defekt)")
+    s.add_argument("--all-titles", action="store_true",
+                   help="Auch Inserate werten, deren Titel nicht alle Suchwörter enthält")
+    s.add_argument("--reference", default="median", choices=list(REFERENCES))
+    s.add_argument("--by-condition", action="store_true", help="Vergleichspreis je Zustand")
+    s.add_argument("--min-discount", type=float, default=30.0, help="Deal ab x %% unter Vergleichspreis")
+    s.add_argument("--max-price", type=float, help="Nur Treffer bis zu diesem Preis")
+    s.add_argument("--size", help="Größen, kommagetrennt (z. B. 42,42.5)")
+    s.add_argument("--brand", help="Marke enthält …")
+    s.add_argument("--no-promoted", action="store_true", help="Beworbene Inserate ausblenden")
+    s.add_argument("--no-business", action="store_true", help="Gewerbliche Verkäufer ausblenden")
+    s.add_argument("--no-suspicious", action="store_true", help="Verdächtig billige ausblenden")
+    s.add_argument("--all", action="store_true", help="Alle Inserate statt nur Deals zeigen")
+    s.add_argument("--limit", type=int, default=30)
+    s.add_argument("--delay", type=float, default=1.0)
+    s.add_argument("--json", action="store_true", help="Ausgabe als JSON")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd == "search":
+        try:
+            return cmd_search(args)
+        except ValueError as e:
+            print(f"Fehler: {e}", file=sys.stderr)
+            return 2
+    from .server import serve
+    if args.cmd == "web":
+        serve(args.host, args.port, open_browser=not args.no_browser, delay=args.delay)
+    else:
+        serve()
+    return 0
