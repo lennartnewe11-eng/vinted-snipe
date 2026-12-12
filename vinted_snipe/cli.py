@@ -85,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch öffnen")
     w.add_argument("--delay", type=float, default=1.0, help="Pause zwischen Seitenabrufen (Sek.)")
+    w.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
 
     s = sub.add_parser("search", help="Suche in der Kommandozeile")
     s.add_argument("query", nargs="*", help="Suchbegriff, z. B. nike dunk")
@@ -125,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     from .server import serve
     if args.cmd == "web":
-        serve(args.host, args.port, open_browser=not args.no_browser, delay=args.delay)
+        kw = {"db_path": args.db} if args.db else {}
+        serve(args.host, args.port, open_browser=not args.no_browser, delay=args.delay, **kw)
     else:
         serve()
     return 0

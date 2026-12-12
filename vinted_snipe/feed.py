@@ -1,0 +1,596 @@
+"""Feed: beobachtet neue Inserate dauerhaft und bewertet Preis, Nachfrage und persönliche Passung."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+
+from .analysis import histogram, normalize, parse_size_list, price_stats
+from .pricing import _brand_key, compute_references
+from .profile import Profile, build_profile
+from .scraper import CONDITIONS, DOMAINS, PER_PAGE, SearchQuery, VintedClient, VintedError
+from .store import Store
+
+DEFAULT_CONFIG = {
+    "enabled": True,
+    "interval": 120,          # Sekunden zwischen zwei Runden
+    "domain": "de",
+    "sources": [],            # gespeicherte Suchen (Spec-Dicts)
+    "auto_searches": True,    # letzte Suchen automatisch beobachten
+    "auto_brands": True,      # Lieblingsmarken aus dem Profil beobachten
+    "max_sources": 10,        # Abfragen pro Runde
+    "detail_checks": 4,       # Inseratsseiten pro Runde (Likes, Angebote, Upload-Zeit)
+    "cookie": "",             # optional: eigenes Vinted-Login
+}
+
+MAX_COMBOS = 12
+
+
+# ---------------------------------------------------------------------------
+# Suchspezifikation -> einzelne Vinted-Abfragen
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SourceQuery:
+    key: str
+    label: str
+    query: SearchQuery
+    brand: str = ""
+    term: str = ""
+    exclude: tuple[str, ...] = ()
+    origin: str = "manuell"      # manuell | suche | marke
+    strict_term: bool = True     # ohne Kategorie müssen alle Suchwörter im Titel stehen
+
+    def matches(self, title: str, brand: str) -> bool:
+        hay = normalize(f"{title} {brand}")
+        if self.brand:
+            bk, lb = _brand_key(self.brand), _brand_key(brand)
+            brand_words = normalize(self.brand).split()
+            if not ((lb and (bk in lb or lb in bk)) or all(w in hay for w in brand_words)):
+                return False
+        if self.term and self.strict_term:
+            words = [w for w in normalize(self.term).replace("'", "").split() if len(w) >= 2]
+            if not all(w in hay for w in words):
+                return False
+        return not any(normalize(w) in hay for w in self.exclude if w.strip())
+
+
+def clean_spec(spec: dict) -> dict:
+    def lst(key):
+        v = spec.get(key) or []
+        if isinstance(v, str):
+            v = [x for x in re.split(r"[,\n]", v)]
+        return [str(x).strip() for x in v if str(x).strip()]
+
+    cats = []
+    for c in spec.get("categories") or []:
+        if isinstance(c, dict) and c.get("id"):
+            cats.append({"id": int(c["id"]), "title": str(c.get("title") or c["id"])})
+        elif str(c).isdigit():
+            cats.append({"id": int(c), "title": str(c)})
+
+    def num(key):
+        v = spec.get(key)
+        try:
+            return float(str(v).replace(",", ".")) if v not in (None, "") else None
+        except ValueError:
+            return None
+
+    domain = spec.get("domain") or "de"
+    return {
+        "terms": lst("terms"),
+        "brands": lst("brands"),
+        "categories": cats,
+        "conditions": [c for c in lst("conditions") if c in CONDITIONS],
+        "sizes": lst("sizes"),
+        "exclude": lst("exclude"),
+        "price_from": num("price_from"),
+        "price_to": num("price_to"),
+        "domain": domain if domain in DOMAINS else "de",
+        "name": str(spec.get("name") or "").strip(),
+    }
+
+
+def spec_label(spec: dict) -> str:
+    if spec.get("name"):
+        return spec["name"]
+    parts = spec["brands"] + spec["terms"] + [c["title"] for c in spec["categories"]]
+    return ", ".join(parts) or "Alle neuen Inserate"
+
+
+def expand_spec(spec: dict, origin: str = "manuell") -> list[SourceQuery]:
+    """Marken × Begriffe (bzw. jeweils einzeln) – Kategorien gelten für alle Abfragen."""
+    spec = clean_spec(spec)
+    cats = [str(c["id"]) for c in spec["categories"]]
+    extra = {"catalog[]": cats} if cats else {}
+    combos: list[tuple[str, str]] = []
+    if spec["brands"] and spec["terms"]:
+        combos = [(b, t) for b in spec["brands"] for t in spec["terms"]]
+    elif spec["brands"]:
+        combos = [(b, "") for b in spec["brands"]]
+    elif spec["terms"]:
+        combos = [("", t) for t in spec["terms"]]
+    elif cats:
+        combos = [("", "")]
+    out = []
+    for brand, term in combos[:MAX_COMBOS]:
+        q = SearchQuery(text=" ".join(x for x in (brand, term) if x), domain=spec["domain"],
+                        price_from=spec["price_from"], price_to=spec["price_to"],
+                        conditions=spec["conditions"], order="newest_first", extra_params=dict(extra))
+        raw = json.dumps([q.cache_key(), brand, term, spec["exclude"]], sort_keys=True)
+        key = hashlib.sha1(raw.encode()).hexdigest()[:12]
+        label = " ".join(x for x in (brand, term) if x) or "alles"
+        if spec["categories"]:
+            label += " in " + ", ".join(c["title"] for c in spec["categories"][:2])
+        out.append(SourceQuery(key=key, label=label, query=q, brand=brand, term=term,
+                               exclude=tuple(spec["exclude"]), origin=origin, strict_term=not cats))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Kennzahlen je Inserat
+# ---------------------------------------------------------------------------
+
+_UPLOAD_RE = re.compile(r"(\d+)\s*(sek|sec|s\b|min|m\b|h|std|stunde|hour|tag|day|d\b|jour|giorn|dia|woche|week|monat|month)", re.I)
+
+
+def parse_upload_text(text: str) -> float | None:
+    """'12 Min.' -> 720 s, 'wenigen Sek.' -> 10 s, '1 h' -> 3600 s."""
+    t = normalize(text or "")
+    if not t:
+        return None
+    if re.search(r"sek|sec|gerade|now|instant", t) and not re.search(r"\d", t):
+        return 10
+    m = _UPLOAD_RE.search(t)
+    if not m:
+        return None
+    n, unit = int(m.group(1)), m.group(2).lower()
+    mult = (1 if unit.startswith(("sek", "sec", "s")) else
+            60 if unit.startswith(("min", "m")) and not unit.startswith("mon") else
+            3600 if unit.startswith(("h", "std", "stunde", "hour")) else
+            7 * 86400 if unit.startswith(("woche", "week")) else
+            30 * 86400 if unit.startswith(("monat", "month")) else 86400)
+    return n * mult
+
+
+def estimate_upload(l: dict, clock: tuple[float, int, float] | None, now: float) -> tuple[float, str]:
+    """Geschätzter Upload-Zeitpunkt und Hinweis (z. B. 'erneut eingestellt')."""
+    note = ""
+    t_id = None
+    if clock:
+        t_ref, id_ref, rate = clock
+        t_id = t_ref - (id_ref - l["id"]) / max(rate, 1)
+        t_id = min(t_id, now)
+    up = parse_upload_text(l.get("upload_text") or "")
+    if up is not None and l.get("detail_checked"):
+        t_text = l["detail_checked"] - up
+        if t_id is not None and t_id < t_text - 6 * 3600:
+            note = "erneut hochgeladen/gepusht"
+        return min(t_text, l["first_seen"]), note
+    if l.get("seen_in_new"):
+        if t_id is not None and t_id < l["first_seen"] - 6 * 3600:
+            return t_id, "erneut hochgeladen/gepusht"
+        return l["first_seen"] if t_id is None else max(min(t_id, l["first_seen"]), l["first_seen"] - 3600), note
+    if t_id is not None:
+        return min(t_id, l["first_seen"]), note
+    return l["first_seen"], note
+
+
+def enrich(rows: list[dict], profile: Profile, clock, now: float | None = None) -> list[dict]:
+    now = now or time.time()
+    out = []
+    for l in rows:
+        d = dict(l)
+        d["sources"] = json.loads(l["sources"]) if isinstance(l.get("sources"), str) else (l.get("sources") or [])
+        up_ts, note = estimate_upload(l, clock, now)
+        age_min = max(0.0, (now - up_ts) / 60)
+        d["upload_ts"] = up_ts
+        d["age_min"] = round(age_min, 1)
+        d["upload_note"] = note
+        favs = l.get("favs") or 0
+        d["likes_per_hour"] = round(favs / max(age_min / 60, 0.25), 2)
+        observed_h = (now - l["first_seen"]) / 3600
+        d["likes_gained"] = favs - (l.get("first_favs") or 0)
+        ref = l.get("ref_median")
+        d["discount_pct"] = round((ref - l["price"]) / ref * 100, 1) if ref else None
+        # Nachfrage 0..1: Likes pro Stunde, Flamme, Angebote
+        demand = 1 - math.exp(-d["likes_per_hour"] / 6)
+        if l.get("hot"):
+            demand += 0.5
+        if l.get("offers"):
+            demand += min(l["offers"], 5) / 8
+        elif l.get("demand_text"):
+            demand += 0.3
+        d["demand"] = round(min(1.5, demand), 3)
+        d["is_hot"] = bool(l.get("hot") or l.get("offers") or l.get("demand_text") or
+                           (favs >= 3 and d["likes_per_hour"] >= 6))
+        p, reasons = profile.score(l)
+        d["personal"] = round(p, 3)
+        d["personal_reasons"] = reasons
+        disc = d["discount_pct"] or 0
+        deal = max(0.0, min(1.0, disc / 50))
+        d["suspicious"] = disc >= 80
+        if d["suspicious"]:
+            deal *= 0.5      # oft Platzhalterpreis, Fake oder Defekt
+        if (l.get("ref_n") or 0) < 4:
+            deal *= 0.6      # unsicherer Vergleichspreis
+        fresh = math.exp(-age_min / 360)
+        d["score"] = round(100 * (0.42 * deal + 0.30 * min(1, d["demand"]) + 0.16 * (p + 1) / 2
+                                  + 0.12 * fresh), 1)
+        reasons_all = []
+        if d["discount_pct"] is not None and disc > 0:
+            src = {"aehnlich_zustand": "ähnlichen Inseraten im selben Zustand",
+                   "aehnlich": "ähnlichen Inseraten", "quelle": "dieser Suche"}.get(l.get("ref_method"), "")
+            reasons_all.append(f"{round(disc)} % unter Median von {l.get('ref_n')} {src}")
+        if l.get("hot"):
+            reasons_all.append("Vinted-Flamme: sehr gefragt")
+        if l.get("demand_text"):
+            reasons_all.append(l["demand_text"])
+        if favs:
+            reasons_all.append(f"{favs} {'Like' if favs == 1 else 'Likes'} in {fmt_age(age_min)}")
+        reasons_all += reasons
+        d["reasons"] = reasons_all
+        out.append(d)
+    return out
+
+
+def fmt_age(minutes: float) -> str:
+    if minutes < 1:
+        return "unter 1 Min."
+    if minutes < 60:
+        return f"{round(minutes)} Min."
+    if minutes < 48 * 60:
+        return f"{minutes / 60:.1f} Std.".replace(".", ",")
+    return f"{round(minutes / 1440)} Tagen"
+
+
+def apply_filters(items: list[dict], f: dict) -> list[dict]:
+    sizes = parse_size_list(",".join(f.get("sizes") or []) if isinstance(f.get("sizes"), list) else f.get("sizes") or "")
+    conds = set(f.get("conditions") or [])
+    cond_labels = {"neu_mit_etikett": "mit etikett", "neu_ohne_etikett": "ohne etikett", "sehr_gut": "sehr gut",
+                   "gut": "gut", "zufriedenstellend": "zufrieden"}
+    out = []
+    for d in items:
+        if f.get("max_age_h") and d["age_min"] > float(f["max_age_h"]) * 60:
+            continue
+        if f.get("min_discount") not in (None, "") and (d["discount_pct"] is None or d["discount_pct"] < float(f["min_discount"])):
+            continue
+        if f.get("max_price") not in (None, "") and d["price"] > float(f["max_price"]):
+            continue
+        if f.get("min_likes") not in (None, "") and (d.get("favs") or 0) < int(f["min_likes"]):
+            continue
+        if f.get("only_hot") and not d["is_hot"]:
+            continue
+        if f.get("hide_business") and d.get("business"):
+            continue
+        if f.get("hide_promoted") and d.get("promoted"):
+            continue
+        if f.get("hide_suspicious") and d.get("suspicious"):
+            continue
+        if f.get("hide_pushed") and d.get("upload_note"):
+            continue
+        if sizes and normalize(d.get("size") or "").replace(",", ".") not in sizes:
+            continue
+        if conds:
+            c = normalize(d.get("condition") or "")
+            if not any(cond_labels[x] in c for x in conds if x in cond_labels):
+                continue
+        out.append(d)
+    return out
+
+
+SORTS = {
+    "score": lambda d: -d["score"],
+    "newest": lambda d: d["age_min"],
+    "discount": lambda d: -(d["discount_pct"] or -999),
+    "likes": lambda d: -d["likes_per_hour"],
+    "price": lambda d: d["price"],
+}
+
+
+# ---------------------------------------------------------------------------
+# Engine
+# ---------------------------------------------------------------------------
+
+class FeedEngine:
+    def __init__(self, store: Store, delay: float = 1.0):
+        self.store = store
+        cfg = {**DEFAULT_CONFIG, **(store.get_setting("feed_config") or {})}
+        self.client = VintedClient(delay=delay, cookie=cfg.get("cookie", ""))
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cycle_lock = threading.Lock()
+        self.cycle_no = 0
+        self.status = {"running": False, "last_cycle": None, "last_duration": None, "last_error": None,
+                       "last_new": 0, "next_run": None, "sources": [], "phase": "wartet"}
+        self._profile_cache: tuple[float, Profile] | None = None
+
+    # ---------- Konfiguration ----------
+    @property
+    def config(self) -> dict:
+        return {**DEFAULT_CONFIG, **(self.store.get_setting("feed_config") or {})}
+
+    def update_config(self, changes: dict) -> dict:
+        cfg = self.config
+        for k in DEFAULT_CONFIG:
+            if k in changes:
+                cfg[k] = changes[k]
+        cfg["interval"] = max(45, int(cfg["interval"]))
+        cfg["max_sources"] = max(1, min(30, int(cfg["max_sources"])))
+        cfg["detail_checks"] = max(0, min(20, int(cfg["detail_checks"])))
+        cfg["sources"] = [clean_spec(s) for s in cfg["sources"]]
+        self.store.set_setting("feed_config", cfg)
+        self.client.cookie = (cfg.get("cookie") or "").strip()
+        self._wake.set()
+        return cfg
+
+    def profile(self) -> Profile:
+        now = time.time()
+        if self._profile_cache and now - self._profile_cache[0] < 20:
+            return self._profile_cache[1]
+        events = self.store.events(since=now - 90 * 86400)
+        ids = [e["listing_id"] for e in events if e["listing_id"]]
+        prof = build_profile(events, self.store.get_listings(ids), now)
+        self._profile_cache = (now, prof)
+        return prof
+
+    def invalidate_profile(self):
+        self._profile_cache = None
+
+    def active_sources(self) -> list[SourceQuery]:
+        cfg = self.config
+        out: list[SourceQuery] = []
+        for spec in cfg["sources"]:
+            out += expand_spec({**spec, "domain": spec.get("domain") or cfg["domain"]}, "manuell")
+        prof = self.profile()
+        if cfg["auto_searches"]:
+            for spec in prof.searches[:5]:
+                out += expand_spec(spec, "suche")
+        if cfg["auto_brands"]:
+            # nur Marken, die mehrfach angeklickt/gemerkt wurden
+            for name in prof.summary(5)["clicked_brands"][:3]:
+                out += expand_spec({"brands": [name], "domain": cfg["domain"]}, "marke")
+        seen, uniq = set(), []
+        for s in out:
+            if s.key not in seen:
+                seen.add(s.key)
+                uniq.append(s)
+        return uniq
+
+    def sources_for_cycle(self) -> list[SourceQuery]:
+        srcs = self.active_sources()
+        n = self.config["max_sources"]
+        if len(srcs) <= n:
+            return srcs
+        # Manuelle Quellen immer, den Rest reihum
+        manual = [s for s in srcs if s.origin == "manuell"][:n]
+        rest = [s for s in srcs if s.origin != "manuell"]
+        k = n - len(manual)
+        if k <= 0 or not rest:
+            return manual
+        start = (self.cycle_no * k) % len(rest)
+        return manual + (rest[start:] + rest[:start])[:k]
+
+    # ---------- Hintergrund-Thread ----------
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._loop, name="feed", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+
+    def trigger(self):
+        self._wake.set()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            cfg = self.config
+            started = time.time()
+            if cfg["enabled"] and self.active_sources():
+                try:
+                    self.run_cycle()
+                except Exception as e:  # Feed soll weiterlaufen
+                    self.status["last_error"] = str(e)
+                    traceback.print_exc()
+            wait = max(5.0, cfg["interval"] - (time.time() - started))
+            self.status["next_run"] = time.time() + wait
+            self.status["phase"] = "wartet" if cfg["enabled"] else "pausiert"
+            self._wake.wait(wait)
+            self._wake.clear()
+
+    # ---------- Eine Runde ----------
+    def run_cycle(self) -> dict:
+        with self._cycle_lock:
+            t0 = time.time()
+            self.status.update(running=True, phase="lädt neue Inserate", last_error=None)
+            self.cycle_no += 1
+            sources = self.sources_for_cycle()
+            polled = self.store.get_setting("polled", {}) or {}
+            new_total = 0
+            errors = []
+            src_status = []
+            for sq in sources:
+                last = polled.get(sq.key)
+                baseline = bool(last and t0 - last < max(1800, self.config["interval"] * 4))
+                try:
+                    new_ids, n = self._poll_source(sq, baseline)
+                    new_total += len(new_ids)
+                    polled[sq.key] = time.time()
+                    src_status.append({"key": sq.key, "label": sq.label, "origin": sq.origin,
+                                       "new": len(new_ids) if baseline else 0, "seen": n, "ok": True})
+                except VintedError as e:
+                    errors.append(f"{sq.label}: {e}")
+                    src_status.append({"key": sq.key, "label": sq.label, "origin": sq.origin, "ok": False,
+                                       "error": str(e)})
+                    if "abgelehnt" in str(e):
+                        break    # Vinted bremst – Runde abbrechen
+            self.store.set_setting("polled", {k: v for k, v in polled.items() if t0 - v < 86400})
+            self.status["phase"] = "prüft vielversprechende Inserate"
+            try:
+                self._detail_checks()
+            except VintedError as e:
+                errors.append(str(e))
+            self.status["phase"] = "berechnet Vergleichspreise"
+            self.refresh_references()
+            if self.cycle_no % 30 == 1:
+                self.store.prune()
+            self.status.update(running=False, last_cycle=time.time(), last_duration=round(time.time() - t0, 1),
+                               last_new=new_total, sources=src_status,
+                               last_error="; ".join(errors) or None)
+            return self.status
+
+    def _poll_source(self, sq: SourceQuery, baseline: bool) -> tuple[list[int], int]:
+        new_ids: list[int] = []
+        seen = 0
+        for page in (1, 2):
+            listings, _ = self.client.fetch_page(sq.query, page)
+            if listings:
+                self.store.record_id_clock(max(l.id for l in listings))
+            matched = [l for l in listings if sq.matches(l.title, l.brand)]
+            seen += len(matched)
+            ids = self.store.upsert_listings(matched, sq.query.domain, sq.key, from_new_feed=True,
+                                             baseline=baseline)
+            new_ids += ids
+            # Seite 2 nur, wenn auf Seite 1 alles neu war (sonst sind Lücken unwahrscheinlich)
+            if not baseline or len(listings) < PER_PAGE or len(ids) < len(matched) * 0.9:
+                break
+        return new_ids, seen
+
+    def _detail_checks(self):
+        n = self.config["detail_checks"]
+        if n <= 0:
+            return
+        now = time.time()
+        rows = self.store.listings_since(now - 6 * 3600)
+        cands = []
+        for l in rows:
+            if l["gone"] or now - l["first_seen"] > 6 * 3600:
+                continue
+            if l["detail_checked"] and now - l["detail_checked"] < 20 * 60:
+                continue
+            disc = ((l["ref_median"] - l["price"]) / l["ref_median"] * 100) if l["ref_median"] else 0
+            favs = l["favs"] or 0
+            if disc < 15 and favs < 2 and not l["hot"]:
+                continue
+            prio = disc / 10 + favs * 2 + (5 if l["hot"] else 0) - (now - l["first_seen"]) / 1800
+            cands.append((prio, l))
+        cands.sort(key=lambda x: -x[0])
+        for _, l in cands[:n]:
+            det = self.client.fetch_item(l["url"])
+            if det.gone:
+                self.store.update_details(l["id"], gone=1, detail_checked=time.time())
+                continue
+            extra = {"favs": det.favourites} if det.favourites is not None else {}
+            self.store.update_details(
+                l["id"], detail_checked=time.time(), **extra,
+                upload_text=det.upload_text or None, demand_text=det.demand_text or None,
+                offers=det.offers, reserved=int(det.reserved),
+                category_path=" › ".join(det.category_path) or None,
+                hot=1 if (l["hot"] or det.demand_text) else 0)
+
+    def refresh_references(self, extra_targets: list[dict] | None = None) -> None:
+        now = time.time()
+        pool = self.store.listings_since(now - 14 * 86400)
+        targets = [l for l in pool if now - l["last_seen"] < 3 * 3600 or now - l["first_seen"] < 48 * 3600]
+        if extra_targets:
+            targets += extra_targets
+        if targets:
+            self.store.update_refs(compute_references(pool, targets))
+
+    # ---------- Feed abfragen ----------
+    def hidden_ids(self) -> set[int]:
+        return {e["listing_id"] for e in self.store.events(since=time.time() - 60 * 86400, types=("hide",))}
+
+    def saved_ids(self) -> set[int]:
+        return {e["listing_id"] for e in self.store.events(since=time.time() - 60 * 86400, types=("save",))}
+
+    def feed(self, filters: dict, sort: str = "score", limit: int = 150) -> dict:
+        now = time.time()
+        max_age_h = float(filters.get("max_age_h") or 24)
+        active = {s.key: s for s in self.active_sources()}
+        rows = [l for l in self.store.listings_since(now - (max_age_h + 1) * 3600)
+                if not l["gone"] and set(json.loads(l["sources"] or "[]")) & active.keys()]
+        hidden, saved = self.hidden_ids(), self.saved_ids()
+        rows = [l for l in rows if l["id"] not in hidden]
+        items = enrich(rows, self.profile(), self.store.id_clock(), now)
+        for d in items:
+            d["saved"] = d["id"] in saved
+            d["source_labels"] = [active[k].label for k in d["sources"] if k in active][:3]
+        total = len(items)
+        items = apply_filters(items, {**filters, "max_age_h": max_age_h})
+        items.sort(key=SORTS.get(sort, SORTS["score"]))
+        return {"items": items[:limit], "matching": len(items), "tracked": total,
+                "status": self.public_status(), "now": now}
+
+    def saved(self) -> list[dict]:
+        ids = list(self.saved_ids() - self.hidden_ids())
+        rows = list(self.store.get_listings(ids).values())
+        items = enrich(rows, self.profile(), self.store.id_clock())
+        items.sort(key=lambda d: d["age_min"])
+        for d in items:
+            d["saved"] = True
+        return items
+
+    def public_status(self) -> dict:
+        cfg = self.config
+        srcs = self.active_sources()
+        return {**self.status, "enabled": cfg["enabled"], "interval": cfg["interval"],
+                "active_sources": [{"key": s.key, "label": s.label, "origin": s.origin} for s in srcs],
+                "tracked_total": self.store.count_listings(), "logged_in": bool(cfg.get("cookie")),
+                "requests": self.client.requests}
+
+    # ---------- Einmalige Suche (Tab "Suche") ----------
+    def search(self, spec: dict, pages: int = 2, log: bool = True) -> dict:
+        spec = clean_spec(spec)
+        sources = expand_spec(spec, "suche")
+        if not sources:
+            raise ValueError("Bitte mindestens einen Begriff, eine Marke oder eine Kategorie angeben.")
+        if log:
+            self.store.add_event("search", payload={k: spec[k] for k in
+                                 ("terms", "brands", "categories", "conditions", "sizes", "exclude",
+                                  "price_from", "price_to", "domain")})
+            self.invalidate_profile()
+        polled = self.store.get_setting("polled", {}) or {}
+        found: dict[int, set[str]] = {}
+        per_source = []
+        total_on_vinted = 0
+        for sq in sources:
+            listings, pag = self.client.search(sq.query, pages=pages)
+            matched = [l for l in listings if sq.matches(l.title, l.brand)]
+            baseline = bool(polled.get(sq.key) and time.time() - polled[sq.key] < 1800)
+            self.store.upsert_listings(matched, sq.query.domain, sq.key, from_new_feed=True, baseline=baseline)
+            polled[sq.key] = time.time()
+            self.store.record_id_clock(max((l.id for l in listings), default=0) or 1)
+            for l in matched:
+                found.setdefault(l.id, set()).add(sq.label)
+            st = price_stats([l.price for l in matched])
+            per_source.append({"label": sq.label, "fetched": len(listings), "matched": len(matched),
+                               "median": st.median, "mean": st.mean, "mean_clean": st.mean_clean,
+                               "total_on_vinted": pag.get("total_entries")})
+            total_on_vinted += pag.get("total_entries") or 0
+        self.store.set_setting("polled", polled)
+        rows = list(self.store.get_listings(list(found)).values())
+        self.refresh_references(extra_targets=rows)
+        rows = list(self.store.get_listings(list(found)).values())
+        hidden, saved = self.hidden_ids(), self.saved_ids()
+        items = enrich([r for r in rows if r["id"] not in hidden], self.profile(), self.store.id_clock())
+        for d in items:
+            d["saved"] = d["id"] in saved
+            d["source_labels"] = sorted(found.get(d["id"], []))
+        prices = [d["price"] for d in items]
+        st = price_stats(prices)
+        currency = next((d["currency"] for d in items if d.get("currency")), DOMAINS[spec["domain"]][1])
+        items.sort(key=SORTS["score"])
+        return {"spec": spec, "label": spec_label(spec), "stats": st.__dict__, "per_source": per_source,
+                "histogram": histogram(prices), "items": items, "currency": currency,
+                "total_on_vinted": total_on_vinted, "fetched_at": time.time()}

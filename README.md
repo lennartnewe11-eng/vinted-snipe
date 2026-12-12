@@ -1,8 +1,8 @@
 # Vinted Snipe
 
-Findet Vinted-Inserate, die zu einem besonders günstigen Preis eingestellt wurden.
-Das Tool lädt die aktuellen Inserate zu einer Suche, berechnet **Durchschnittspreis,
-Durchschnitt ohne Ausreißer und Median** und markiert alles, was deutlich darunter liegt.
+Beobachtet Vinted dauerhaft und zeigt dir **gerade hochgeladene Inserate, die deutlich unter dem
+üblichen Preis liegen und schon Aufmerksamkeit bekommen** (Likes, Vinted-Flamme, Angebote).
+Aus deinen Suchen, Klicks und gemerkten Inseraten lernt der Feed, was dir gefällt.
 
 ![Screenshot](docs/screenshot.png)
 
@@ -14,63 +14,64 @@ Benötigt nur Python 3.10 oder neuer, keine weiteren Pakete.
 python3 -m vinted_snipe
 ```
 
-Der Browser öffnet sich auf `http://localhost:8000/`. Andere Portnummer:
-`python3 -m vinted_snipe web --port 8080`.
+Der Browser öffnet sich auf `http://localhost:8000/`. Solange das Programm läuft, prüft es im
+Hintergrund alle 2 Minuten auf neue Inserate. Die Daten liegen in `~/.vinted-snipe/data.db`.
 
-## Funktionen
+## So funktioniert's
 
-**Suche**
-- Suchbegriff, Länderseite (DE, AT, FR, IT, ES, NL, BE, LU, PT, PL, CZ, UK)
-- 1–10 Seiten à 96 Inserate, sortiert nach „Neueste zuerst“ oder Relevanz
-- Zustand: Neu mit/ohne Etikett, Sehr gut, Gut, Zufriedenstellend
-- Wörter ausschließen (z. B. `kinder, defekt, karton`)
-- „Titel/Marke muss alle Suchwörter enthalten“ sortiert unpassende Treffer aus der Statistik aus
-- **Vinted-URL einfügen:** Filtere direkt auf Vinted (Kategorie, Marke, Größe, Farbe …), kopiere die
-  Adresse und füge sie ein. Alle Filter werden übernommen.
+1. **Suche** – mehrere Begriffe, Marken und Kategorien auf einmal eingeben (z. B. Marken
+   *Nike, Adidas*, Begriff *sneaker*, Kategorie *Herren › Sneaker*). Marken × Begriffe werden zu
+   einzelnen Abfragen kombiniert. Du siehst Durchschnitt, Durchschnitt ohne Ausreißer, Median,
+   Preisverteilung und die Werte je Abfrage.
+2. **Als Feed-Quelle speichern** – ab dann fragt der Feed diese Suche dauerhaft unter
+   „Neueste“ ab. Deine letzten Suchen und oft angeklickte Marken beobachtet er automatisch mit.
+3. **Feed** – zeigt neue Inserate, sortiert nach einer Bewertung aus
+   - **Preisvorteil**: Preis im Vergleich zu *ähnlichen* Inseraten (gleiche Marke, ähnliche
+     Titelwörter, bevorzugt gleicher Zustand). Auf jeder Karte steht Ø und Median der
+     Vergleichsinserate und wie viele es sind.
+   - **Nachfrage**: Likes pro Stunde seit dem Upload, Vinted-Flamme, Angebots-Hinweis.
+   - **Passt zu dir**: Marken, Begriffe, Größen und Preisbereich aus deinen Aktionen.
+   - **Frische**: je neuer, desto besser.
+4. **♡ Merken / ✕ Ausblenden / Anklicken** – jede Aktion verbessert den Feed. Was der Feed
+   gelernt hat, siehst du unter „Profil & Quellen“ (und kannst es zurücksetzen).
 
-**Preisanalyse**
-- Durchschnitt, Durchschnitt ohne Ausreißer (IQR-Methode), Median, typische Spanne, Min./Max.
-- Preisverteilung als Diagramm mit Vergleichspreis und Deal-Grenze
-- Preise nach Zustand; optional wird der Vergleichspreis je Zustand berechnet
-  (ein neues Teil wird dann mit anderen neuen Teilen verglichen)
+Filter im Feed: Mindest-Preisvorteil, Upload-Zeitraum (1 Std. bis 3 Tage), Mindest-Likes,
+Höchstpreis, Größen, „nur gefragte“, verdächtig billige, gepushte, gewerbliche oder beworbene
+Inserate ausblenden. Optional gibt es eine Browser-Benachrichtigung bei neuen Deals.
 
-**Treffer filtern** (wirkt sofort, ohne neu zu laden)
-- Mindestens x % unter Vergleichspreis, Maximalpreis
-- Größen (z. B. `42, 42,5, M`), Marke
-- Beworbene Inserate, gewerbliche Verkäufer oder „verdächtig billige“ Inserate ausblenden
-- Sortierung nach Preisvorteil, Preis, Neuheit oder Favoriten
-- **Automatisch neu laden** alle 2/5/10 Minuten. Neue Inserate werden mit „NEU“ markiert, bei neuen
-  Deals gibt es eine Browser-Benachrichtigung, wenn der Tab im Hintergrund ist.
+## Likes, Flamme und Angebote
 
-„Verdächtig billig“ heißt: mehr als 80 % unter dem Vergleichspreis. Solche Inserate sind oft Fakes,
-defekt, Kindergrößen oder nur der Karton und sollten genau geprüft werden.
+- **Likes** stehen bei jedem Inserat. Das Tool speichert den Verlauf und rechnet „Likes pro
+  Stunde seit Upload“ aus. 5 Likes in 10 Minuten heißt: sehr gefragt.
+- **Upload-Zeit**: Vinted zeigt sie in der Trefferliste nicht an. Das Tool nimmt den Zeitpunkt,
+  zu dem ein Inserat in „Neueste“ auftaucht, und schätzt ihn zusätzlich über die fortlaufende
+  Inserats-ID. Bei vielversprechenden Inseraten wird die Inseratsseite geladen („Hochgeladen vor
+  8 Min.“). Gepushte oder neu eingestellte alte Inserate werden erkannt und markiert.
+- **Flamme und „hat zuletzt X Angebote bekommen“**: Das Tool liest beides aus, sobald Vinted es
+  mitliefert (Flamme in der Trefferliste, Angebots-Hinweis auf der Inseratsseite). Bei anonymen
+  Abrufen hat Vinted diese Angaben in unseren Tests nicht ausgeliefert. Unter „Profil & Quellen“
+  kannst du optional dein Vinted-Session-Cookie eintragen, dann ruft das Tool Vinted als du ab.
+  Das geschieht auf eigenes Risiko; das Cookie bleibt lokal.
 
 ## Kommandozeile
+
+Einzelne Suche ohne Oberfläche:
 
 ```bash
 python3 -m vinted_snipe search nike dunk low --pages 3 --size 42,42.5 --max-price 40
 ```
 
-```bash
-python3 -m vinted_snipe search --url "https://www.vinted.de/catalog?search_text=levis%20501&brand_ids[]=10" --all
-```
+Alle Optionen: `python3 -m vinted_snipe search --help`.
+Weboberfläche mit eigener Datenbank oder anderem Port:
+`python3 -m vinted_snipe web --port 8080 --db ./meine.db`.
 
-Alle Optionen: `python3 -m vinted_snipe search --help`. Mit `--json` gibt es die Rohdaten aus.
+## Hinweise
 
-## Wie es funktioniert
-
-Vinted hat keine offizielle API. Das Tool ruft die normale Katalogseite ab und liest die darin
-eingebetteten Inseratsdaten aus. Wenn Vinted das Seitenformat ändert, muss
-`vinted_snipe/scraper.py` angepasst werden.
-
-Der Durchschnitt bezieht sich auf die geladenen Inserate (1–10 Seiten), nicht auf alle Inserate bei
-Vinted. Mehr Seiten ergeben einen genaueren Wert. Ein Preisfilter („Preis ab/bis“ unter
-„Erweitert“) verändert die Vergleichsbasis. Um nur günstige Treffer zu sehen, nutze den
-Maximalpreis bei den Trefferfiltern.
-
-Zwischen zwei Seitenabrufen wartet das Tool 1 Sekunde, Ergebnisse werden 2 Minuten zwischengespeichert.
-Bitte nicht übertreiben: zu viele Anfragen führen dazu, dass Vinted blockiert (HTTP 403/429).
-Die Nutzung erfolgt auf eigene Verantwortung im Rahmen der Nutzungsbedingungen von Vinted.
+Vinted hat keine offizielle API. Das Tool liest die normalen Webseiten aus; ändert Vinted das
+Format, muss `vinted_snipe/scraper.py` angepasst werden. Zwischen zwei Abrufen wartet es
+1 Sekunde. Zu viele Abfragen oder ein zu kurzes Intervall können dazu führen, dass Vinted
+blockiert (HTTP 403/429). Die Nutzung erfolgt auf eigene Verantwortung im Rahmen der
+Nutzungsbedingungen von Vinted.
 
 ## Tests
 

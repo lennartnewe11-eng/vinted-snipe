@@ -1,0 +1,261 @@
+"""Lokale SQLite-Datenbank: beobachtete Inserate, Like-Verlauf, Nutzeraktionen, Einstellungen."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from .scraper import Listing
+
+DEFAULT_DB = Path(os.environ.get("VINTED_SNIPE_DB", Path.home() / ".vinted-snipe" / "data.db"))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS listings (
+    id            INTEGER PRIMARY KEY,
+    domain        TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    brand         TEXT,
+    size          TEXT,
+    condition     TEXT,
+    price         REAL NOT NULL,
+    total_price   REAL,
+    currency      TEXT,
+    url           TEXT,
+    image         TEXT,
+    business      INTEGER DEFAULT 0,
+    promoted      INTEGER DEFAULT 0,
+    favs          INTEGER DEFAULT 0,
+    first_favs    INTEGER DEFAULT 0,
+    first_seen    REAL NOT NULL,
+    last_seen     REAL NOT NULL,
+    seen_in_new   INTEGER DEFAULT 0,   -- 1 = beim Erscheinen in "Neueste" beobachtet
+    hot           INTEGER DEFAULT 0,   -- Vinted-Flamme
+    badge         TEXT,
+    offers        INTEGER,
+    demand_text   TEXT,
+    upload_text   TEXT,
+    category_path TEXT,
+    detail_checked REAL,
+    gone          INTEGER DEFAULT 0,
+    reserved      INTEGER DEFAULT 0,
+    sources       TEXT DEFAULT '[]',
+    ref_median    REAL,
+    ref_mean      REAL,
+    ref_n         INTEGER,
+    ref_method    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_listings_first_seen ON listings(first_seen);
+CREATE INDEX IF NOT EXISTS idx_listings_last_seen ON listings(last_seen);
+
+CREATE TABLE IF NOT EXISTS fav_history (
+    listing_id INTEGER NOT NULL,
+    ts         REAL NOT NULL,
+    favs       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fav_history ON fav_history(listing_id, ts);
+
+CREATE TABLE IF NOT EXISTS events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         REAL NOT NULL,
+    type       TEXT NOT NULL,          -- click | save | hide | search
+    listing_id INTEGER,
+    payload    TEXT DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+
+CREATE TABLE IF NOT EXISTS id_clock (
+    ts     REAL NOT NULL,
+    max_id INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+LISTING_COLUMNS = (
+    "id", "domain", "title", "brand", "size", "condition", "price", "total_price", "currency",
+    "url", "image", "business", "promoted", "favs", "first_favs", "first_seen", "last_seen",
+    "seen_in_new", "hot", "badge", "offers", "demand_text", "upload_text", "category_path",
+    "detail_checked", "gone", "reserved", "sources", "ref_median", "ref_mean", "ref_n", "ref_method",
+)
+
+DEFAULT_ID_RATE = 700.0  # neue Inserats-IDs pro Sekunde (grob, wird laufend kalibriert)
+
+
+class Store:
+    def __init__(self, path: Path | str = DEFAULT_DB):
+        self.path = Path(path)
+        if str(path) != ":memory:":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.executescript(SCHEMA)
+        self.lock = threading.RLock()
+
+    # ---------- Inserate ----------
+    def upsert_listings(self, listings: list[Listing], domain: str, source_key: str | None,
+                        from_new_feed: bool, baseline: bool, now: float | None = None) -> list[int]:
+        """Speichert Inserate. Gibt IDs zurück, die zum ersten Mal gesehen wurden.
+
+        ``baseline``: Die Quelle wurde schon einmal abgefragt – neue IDs sind also wirklich
+        gerade erschienen (und nicht nur beim ersten Abruf entdeckt).
+        """
+        now = now or time.time()
+        new_ids: list[int] = []
+        with self.lock:
+            self._db.execute("BEGIN")
+            try:
+                for l in listings:
+                    row = self._db.execute("SELECT favs, sources FROM listings WHERE id=?", (l.id,)).fetchone()
+                    if row is None:
+                        sources = [source_key] if source_key else []
+                        self._db.execute(
+                            """INSERT INTO listings (id, domain, title, brand, size, condition, price,
+                               total_price, currency, url, image, business, promoted, favs, first_favs,
+                               first_seen, last_seen, seen_in_new, hot, badge, sources)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (l.id, domain, l.title, l.brand, l.size, l.condition, l.price, l.total_price,
+                             l.currency, l.url, l.image, int(l.business_seller), int(l.promoted),
+                             l.favourites, l.favourites, now, now, int(from_new_feed and baseline),
+                             int(l.hot), l.badge, json.dumps(sources)))
+                        self._db.execute("INSERT INTO fav_history VALUES (?,?,?)", (l.id, now, l.favourites))
+                        new_ids.append(l.id)
+                    else:
+                        sources = json.loads(row["sources"] or "[]")
+                        if source_key and source_key not in sources:
+                            sources.append(source_key)
+                        self._db.execute(
+                            """UPDATE listings SET price=?, total_price=?, title=?, favs=?, last_seen=?,
+                               promoted=?, hot=MAX(hot, ?), badge=COALESCE(NULLIF(?, ''), badge),
+                               sources=?, gone=0 WHERE id=?""",
+                            (l.price, l.total_price, l.title, l.favourites, now, int(l.promoted),
+                             int(l.hot), l.badge, json.dumps(sources[-20:]), l.id))
+                        if l.favourites != row["favs"]:
+                            self._db.execute("INSERT INTO fav_history VALUES (?,?,?)", (l.id, now, l.favourites))
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+        return new_ids
+
+    def update_details(self, listing_id: int, **fields) -> None:
+        if not fields:
+            return
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self.lock:
+            self._db.execute(f"UPDATE listings SET {cols} WHERE id=?", (*fields.values(), listing_id))
+            if fields.get("favs") is not None:
+                self._db.execute("INSERT INTO fav_history VALUES (?,?,?)",
+                                 (listing_id, time.time(), fields["favs"]))
+
+    def update_refs(self, refs: dict[int, tuple]) -> None:
+        with self.lock:
+            self._db.execute("BEGIN")
+            self._db.executemany(
+                "UPDATE listings SET ref_median=?, ref_mean=?, ref_n=?, ref_method=? WHERE id=?",
+                [(*v, k) for k, v in refs.items()])
+            self._db.execute("COMMIT")
+
+    def listings_since(self, since: float, domain: str | None = None) -> list[dict]:
+        q = "SELECT * FROM listings WHERE last_seen >= ?"
+        args: list = [since]
+        if domain:
+            q += " AND domain = ?"
+            args.append(domain)
+        with self.lock:
+            return [dict(r) for r in self._db.execute(q, args)]
+
+    def get_listings(self, ids: list[int]) -> dict[int, dict]:
+        if not ids:
+            return {}
+        out = {}
+        with self.lock:
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                q = f"SELECT * FROM listings WHERE id IN ({','.join('?' * len(chunk))})"
+                out.update({r["id"]: dict(r) for r in self._db.execute(q, chunk)})
+        return out
+
+    def fav_history(self, listing_id: int) -> list[tuple[float, int]]:
+        with self.lock:
+            return [(r["ts"], r["favs"]) for r in self._db.execute(
+                "SELECT ts, favs FROM fav_history WHERE listing_id=? ORDER BY ts", (listing_id,))]
+
+    def prune(self, max_age_days: float = 21) -> None:
+        cutoff = time.time() - max_age_days * 86400
+        with self.lock:
+            self._db.execute("DELETE FROM listings WHERE last_seen < ? AND id NOT IN "
+                             "(SELECT listing_id FROM events WHERE listing_id IS NOT NULL)", (cutoff,))
+            self._db.execute("DELETE FROM fav_history WHERE ts < ?", (cutoff,))
+            self._db.execute("DELETE FROM id_clock WHERE ts < ?", (time.time() - 2 * 86400,))
+
+    def count_listings(self) -> int:
+        with self.lock:
+            return self._db.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
+
+    # ---------- Upload-Zeit über die Inserats-ID schätzen ----------
+    def record_id_clock(self, max_id: int, ts: float | None = None) -> None:
+        with self.lock:
+            self._db.execute("INSERT INTO id_clock VALUES (?,?)", (ts or time.time(), max_id))
+
+    def id_clock(self) -> tuple[float, int, float] | None:
+        """(Referenzzeit, Referenz-ID, IDs pro Sekunde) aus den letzten Beobachtungen."""
+        with self.lock:
+            rows = self._db.execute(
+                "SELECT ts, max_id FROM id_clock WHERE ts > ? ORDER BY ts",
+                (time.time() - 6 * 3600,)).fetchall()
+        if not rows:
+            return None
+        # obere Hüllkurve: je Zeitpunkt die bis dahin höchste ID
+        pts, best = [], 0
+        for r in rows:
+            best = max(best, r["max_id"])
+            pts.append((r["ts"], best))
+        t_last, id_last = pts[-1]
+        rate = DEFAULT_ID_RATE
+        first = next(((t, i) for t, i in pts if t_last - t >= 600), None)
+        if first and id_last > first[1]:
+            rate = (id_last - first[1]) / (t_last - first[0])
+        return t_last, id_last, rate
+
+    # ---------- Nutzeraktionen ----------
+    def add_event(self, type_: str, listing_id: int | None = None, payload: dict | None = None) -> None:
+        with self.lock:
+            self._db.execute("INSERT INTO events (ts, type, listing_id, payload) VALUES (?,?,?,?)",
+                             (time.time(), type_, listing_id, json.dumps(payload or {}, ensure_ascii=False)))
+
+    def events(self, since: float = 0, types: tuple[str, ...] | None = None) -> list[dict]:
+        q = "SELECT * FROM events WHERE ts >= ?"
+        args: list = [since]
+        if types:
+            q += f" AND type IN ({','.join('?' * len(types))})"
+            args += list(types)
+        q += " ORDER BY ts"
+        with self.lock:
+            rows = [dict(r) for r in self._db.execute(q, args)]
+        for r in rows:
+            r["payload"] = json.loads(r["payload"] or "{}")
+        return rows
+
+    def clear_events(self) -> None:
+        with self.lock:
+            self._db.execute("DELETE FROM events")
+
+    # ---------- Einstellungen ----------
+    def get_setting(self, key: str, default=None):
+        with self.lock:
+            row = self._db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    def set_setting(self, key: str, value) -> None:
+        with self.lock:
+            self._db.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                             (key, json.dumps(value, ensure_ascii=False)))

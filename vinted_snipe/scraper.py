@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -73,6 +74,8 @@ class Listing:
     promoted: bool
     business_seller: bool
     image: str
+    badge: str = ""      # Text des Vinted-Badges (z. B. Flamme = gefragt)
+    hot: bool = False    # Vinted zeigt die Flamme ("Fire12")
 
 
 @dataclass
@@ -184,6 +187,12 @@ def _to_listing(raw: dict, host: str) -> Listing | None:
         total_price = float(total["amount"])
     except (KeyError, TypeError, ValueError):
         total_price = None
+    badge = box.get("badge")
+    badge_text, hot = "", False
+    if isinstance(badge, dict):
+        badge_text = str(badge.get("title") or badge.get("content") or "")
+        icon = str(badge.get("icon") or "")
+        hot = icon.lower().startswith("fire") or "flame" in icon.lower()
     url = str(item.get("url") or "")
     if url.startswith("/"):
         url = f"https://{host}{url}"
@@ -201,15 +210,18 @@ def _to_listing(raw: dict, host: str) -> Listing | None:
         promoted=bool(item.get("isPromoted")),
         business_seller=bool((item.get("user") or {}).get("isBusiness")),
         image=str(item.get("thumbnailUrl") or ""),
+        badge=badge_text,
+        hot=hot,
     )
 
 
 class VintedClient:
     """Hält Cookies pro Länderseite und lädt Katalogseiten."""
 
-    def __init__(self, delay: float = 1.0, timeout: float = 25.0):
+    def __init__(self, delay: float = 1.0, timeout: float = 25.0, cookie: str = ""):
         self.delay = delay
         self.timeout = timeout
+        self.cookie = cookie.strip()
         self._jar = http.cookiejar.CookieJar()
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._jar))
         self._opener.addheaders = [
@@ -219,14 +231,25 @@ class VintedClient:
         ]
         self._warmed: set[str] = set()
         self._last_request = 0.0
+        self._lock = threading.Lock()   # Feed und Suche teilen sich einen Client
+        self.requests = 0
 
     def _get(self, url: str) -> str:
-        wait = self.delay - (time.monotonic() - self._last_request)
-        if wait > 0:
-            time.sleep(wait)
-        self._last_request = time.monotonic()
+        with self._lock:
+            wait = self.delay - (time.monotonic() - self._last_request)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_request = time.monotonic()
+            self.requests += 1
+            return self._fetch(url)
+
+    def _fetch(self, url: str) -> str:
+        req = urllib.request.Request(url)
+        if self.cookie:
+            # Eigenes Vinted-Login: dann zeigt Vinted u. U. Flamme und Angebots-Hinweise
+            req.add_header("Cookie", self.cookie)
         try:
-            with self._opener.open(url, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 return resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             if e.code in (403, 429):
@@ -239,7 +262,7 @@ class VintedClient:
             raise VintedError(f"Vinted nicht erreichbar: {e.reason}") from e
 
     def _warm_up(self, domain: str) -> None:
-        if domain in self._warmed:
+        if domain in self._warmed or self.cookie:
             return
         self._get(f"https://{DOMAINS[domain][0]}/")  # setzt Session-Cookies
         self._warmed.add(domain)
@@ -265,3 +288,96 @@ class VintedClient:
             if len(listings) < PER_PAGE or (total_pages and page >= total_pages):
                 break
         return results, pagination
+
+    def fetch_page(self, query: SearchQuery, page: int = 1) -> tuple[list[Listing], dict]:
+        self._warm_up(query.domain)
+        return parse_catalog_html(self._get(build_catalog_url(query, page)), query.domain)
+
+    def fetch_item(self, url: str) -> "ItemDetails":
+        try:
+            return parse_item_html(self._get(url))
+        except VintedError as e:
+            if "HTTP 404" in str(e) or "HTTP 410" in str(e):
+                return ItemDetails(gone=True)
+            raise
+
+    def fetch_categories(self, domain: str = "de") -> list[dict]:
+        self._warm_up(domain)
+        html = self._get(f"https://{DOMAINS[domain][0]}/catalog?order=newest_first")
+        return parse_categories(html)
+
+
+@dataclass
+class ItemDetails:
+    gone: bool = False
+    favourites: int | None = None
+    upload_text: str = ""          # z. B. "12 Min." / "1 h"
+    demand_text: str = ""          # Vinted-Hinweis bei hoher Nachfrage
+    offers: int | None = None      # Zahl der Angebote, falls im Hinweis genannt
+    reserved: bool = False
+    brand_id: str = ""
+    category_path: list[str] = field(default_factory=list)
+
+
+_OFFER_NUM_RE = re.compile(r"(\d+)\s*(?:\w+\s+){0,3}?(?:Angebot|offre|offer|oferta|offert|aanbod|ofert)", re.I)
+
+
+def parse_item_html(html: str) -> ItemDetails:
+    text = _rsc_text(html)
+    d = ItemDetails()
+    m = re.search(r'"favourite_count":(\d+)', text)
+    if m:
+        d.favourites = int(m.group(1))
+    m = re.search(r'"code":"upload_date","data":\{"title":"[^"]*","value":"([^"]*)"', text)
+    if m:
+        d.upload_text = m.group(1)
+    m = re.search(r'"is_reserved":(true|false)', text)
+    d.reserved = bool(m and m.group(1) == "true")
+    m = re.search(r'"summary_brand","id":"(\d+)"', text)
+    if m:
+        d.brand_id = m.group(1)
+    m = re.search(r'"breadcrumbs":(\[[^\]]*\])', text)
+    if m:
+        try:
+            d.category_path = [b.get("title", "") for b in json.loads(m.group(1))]
+        except json.JSONDecodeError:
+            pass
+    # Hinweis "gefragt / X Angebote" – Plugin high_demand_signal_info oder Info-Banner
+    for name in ("high_demand_signal_info", "info_banner"):
+        for pm in re.finditer(r'"name":"%s"' % name, text):
+            chunk = text[max(0, pm.start() - 1500): pm.start()]
+            start = chunk.rfind('{"data":')
+            if start < 0:
+                continue
+            titles = re.findall(r'"(?:title|body|text|value)":"([^"]{3,300})"', chunk[start:])
+            if titles:
+                d.demand_text = re.sub(r"<[^>]+>", "", " ".join(titles)).strip()
+                break
+        if d.demand_text:
+            break
+    if d.demand_text:
+        m = _OFFER_NUM_RE.search(d.demand_text)
+        if m:
+            d.offers = int(m.group(1))
+    return d
+
+
+def parse_categories(html: str) -> list[dict]:
+    """Kategorienbaum als flache Liste: id, title, path, depth, parent."""
+    text = _rsc_text(html)
+    key = '"catalogTree":'
+    i = text.find(key)
+    if i < 0:
+        raise VintedError("Kategorienbaum nicht gefunden.")
+    tree, _ = json.JSONDecoder().raw_decode(text, i + len(key))
+    out: list[dict] = []
+
+    def walk(nodes, path, parent, depth):
+        for n in nodes:
+            p = path + [n["title"]]
+            out.append({"id": n["id"], "title": n["title"], "path": " › ".join(p),
+                        "depth": depth, "parent": parent})
+            walk(n.get("catalogs") or [], p, n["id"], depth + 1)
+
+    walk(tree, [], None, 0)
+    return out
