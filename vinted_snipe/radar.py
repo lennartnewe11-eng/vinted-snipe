@@ -41,25 +41,32 @@ class SourceClock:
     """Lernt, wann Vinted die Ergebnisse einer Quelle das nächste Mal erneuert.
 
     Sparsam: ein Abruf kurz vor der erwarteten Erneuerung, danach alle 8 s, bis sie da ist –
-    meist 2 Abrufe pro Erneuerung. Dazu ein Sicherheitsnetz, falls sich der Takt verschiebt.
+    meist 2 Abrufe pro Erneuerung, höchstens 3. Bringt auch der dritte nichts Neues (ruhige Suche,
+    es kam einfach nichts dazu), wartet die Quelle bis zur nächsten Erneuerung, statt das Tempo
+    der anderen Suchen aufzubrauchen.
     """
 
     LEAD = 1.0        # so viele Sekunden vor der erwarteten Erneuerung zum ersten Mal abfragen
     STEP = 8.0        # danach in diesem Abstand, bis die Erneuerung da ist
+    BURST = 3         # höchstens so viele Abrufe pro Erneuerung
+    UNKNOWN = 45.0    # Takt unbekannt (noch nie etwas Neues gesehen): so oft abfragen
 
     def __init__(self):
         self.last_poll = 0.0
         self.last_change: float | None = None
         self.period = DEFAULT_PERIOD
         self.force = True
+        self.done_for = 0.0      # Erneuerung, für die schon genug abgefragt wurde
+        self.burst = 0           # Abrufe für die aktuelle Erneuerung
+        self.burst_for = 0.0
 
     def expected(self, now: float) -> float | None:
         """Zeitpunkt der nächsten erwarteten Erneuerung (oder None, solange unbekannt)."""
         if self.last_change is None:
             return None
         t = self.last_change + self.period
-        while t < now - self.period * 0.5:      # mehrere verpasst: auf die nächste zielen
-            t += self.period
+        while t < now - self.period * 0.5 or t <= self.done_for + 1:
+            t += self.period                      # verpasst oder schon erledigt: die nächste
         return t
 
     def due(self, now: float) -> bool:
@@ -68,19 +75,29 @@ class SourceClock:
         since_poll = now - self.last_poll
         exp = self.expected(now)
         if exp is None:
-            return since_poll >= 30            # Takt noch unbekannt
+            return since_poll >= self.UNKNOWN  # Takt noch unbekannt
         if now < exp - self.LEAD:
             return since_poll >= self.period * 1.5    # Sicherheitsnetz
         return since_poll >= self.STEP
 
     def seen(self, now: float, changed: bool) -> None:
         prev_poll = self.last_poll
+        exp = self.expected(now)
         self.last_poll = now
         self.force = False
         if not changed:
+            if exp is not None and now >= exp - self.LEAD - 0.5:
+                if self.burst_for != exp:
+                    self.burst_for, self.burst = exp, 0
+                self.burst += 1
+                if self.burst >= self.BURST:
+                    self.done_for = exp           # nichts Neues: bis zur nächsten Erneuerung warten
             return
+        self.burst = 0
         # Die Erneuerung lag irgendwo zwischen dem letzten und diesem Abruf
-        at = (prev_poll + now) / 2 if prev_poll and now - prev_poll < 20 else now
+        # (Lücke zu groß, z. B. schon der erste Abruf sah sie: etwas früher ansetzen, damit der
+        # nächste Abruf sicher davor liegt und die Erneuerung eng eingegrenzt wird)
+        at = (prev_poll + now) / 2 if prev_poll and now - prev_poll < 20 else now - self.STEP
         if self.last_change is not None:
             gap = at - self.last_change
             k = max(1, round(gap / self.period))
@@ -92,8 +109,22 @@ class SourceClock:
     def next_in(self, now: float) -> float:
         exp = self.expected(now)
         if exp is None:
-            return max(0.0, 30 - (now - self.last_poll))
-        return max(0.0, exp - now)
+            return max(0.0, self.UNKNOWN - (now - self.last_poll))
+        return max(0.0, exp - self.LEAD - now)
+
+    def need(self, now: float, horizon: float = 60.0) -> float:
+        """Wie viele Abrufe diese Quelle in den nächsten ``horizon`` Sekunden braucht."""
+        exp = self.expected(now)
+        if self.force:
+            return 1.0
+        if exp is None:
+            return horizon / self.UNKNOWN
+        n = 0.0
+        t = exp
+        while t - self.LEAD < now + horizon:
+            n += 2.0                              # meist 2 Abrufe pro Erneuerung
+            t += self.period
+        return n
 
 
 def disappeared(prev: list[int], cur: list[int], margin: int = 6) -> list[int]:
@@ -250,19 +281,25 @@ class RadarEngine(FeedEngine):
         budget = self.budget_now
         rate = self.rate_per_min(now)
         self.status["rate"] = round(rate)
-        sources = self.active_sources()[:30]
-        # 1. deine Suchen: nach Takt, die am längsten fälligen zuerst
-        due = []
+        sources = self.scan_sources()
+        # 1. deine Suchen: nach Takt. Selbst angelegte vor automatischen, dann die am längsten fälligen.
+        #    Sie dürfen das Tempo ganz ausschöpfen; Lückenfüller bekommen nur, was danach übrig ist.
+        due, need = [], 0.0
         for sq in sources:
             clock = self.clocks.setdefault(sq.key, SourceClock())
+            need += clock.need(now)
             if clock.due(now):
-                due.append((clock.last_poll, sq))
-        due.sort(key=lambda x: x[0])
-        for _, sq in due:
-            if rate >= budget:
-                break
-            if self._submit(sq.key, self.poll_own, sq):
+                due.append((sq.origin != "manuell", clock.last_poll, sq))
+        due.sort(key=lambda x: (x[0], x[1]))
+        self.status["own_need"] = round(need)
+        waiting = 0
+        for _, _, sq in due:
+            if sq.key in self.inflight:
+                continue
+            if rate < budget and self._submit(sq.key, self.poll_own, sq):
                 rate += 1
+            else:
+                waiting += 1
         if self.client.login_active() and cfg.get("picks", True) and now - self._last_picks > 110 and rate < budget:
             if self._submit(PICKS_KEY, self.poll_picks):
                 self._last_picks = now
@@ -270,17 +307,29 @@ class RadarEngine(FeedEngine):
         if cfg.get("explore", True) and not self.searching:
             if now - self._last_cands > 300 or not self.explorer.fillers:
                 self.refresh_fillers()
-            while rate < budget * 0.85 and len(self.inflight) < 2:
+            # Platz für die eigenen Suchen der nächsten Minute freihalten
+            filler_cap = min(budget * 0.85, budget - need - 2)
+            while rate < filler_cap and len(self.inflight) < 2 and not waiting:
                 f = self.explorer.next(now, self.inflight)
                 if not f or not self._submit(f.sq.key, self.poll_filler, f):
                     break
                 rate += 1
-        if now - self._last_maint > 30 and len(self.inflight) < 2 and rate < budget:
+        if now - self._last_maint > 30 and len(self.inflight) < 2 and rate < budget - 2:
             if self._submit("maint", self.maintenance):
                 self._last_maint = now
         nxt = [self.clocks[s.key].next_in(now) for s in sources if s.key in self.clocks]
+        self.status["own_count"] = len(sources)
         self.status["next_run"] = now + (min(nxt) if nxt else 30)
         self.status["phase"] = "scannt Vinted" if self.inflight else "beobachtet Vinted"
+
+    MAX_SCAN = 40
+
+    def scan_sources(self) -> list[SourceQuery]:
+        """Alle selbst angelegten Suchen, dazu automatische, bis höchstens MAX_SCAN."""
+        srcs = self.active_sources()
+        manual = [s for s in srcs if s.origin == "manuell"]
+        auto = [s for s in srcs if s.origin != "manuell"]
+        return manual + auto[:max(0, self.MAX_SCAN - len(manual))]
 
     def update_config(self, changes: dict) -> dict:
         cfg = super().update_config(changes)
@@ -323,12 +372,12 @@ class RadarEngine(FeedEngine):
         self._wake.set()
         if not (self._thread and self._thread.is_alive()):
             # pausiert: einmal alle Quellen direkt abfragen
-            for sq in self.active_sources()[:30]:
+            for sq in self.scan_sources():
                 self._submit(sq.key, self.poll_own, sq)
 
     def run_cycle(self) -> dict:
         """Einmal alle Quellen abfragen und auswerten (für Tests und "Jetzt prüfen" ohne Schleife)."""
-        for sq in self.active_sources()[:30]:
+        for sq in self.scan_sources():
             try:
                 self.poll_own(sq)
             except VintedError as e:
@@ -360,6 +409,8 @@ class RadarEngine(FeedEngine):
         self.store.put_snapshot(sq.key, cur, now)
         if fetched:
             self.store.record_id_clock(max(cur))
+        # Erneuert hat Vinted, wenn etwas Neues dazukam. (Umsortierungen ohne Neues gibt es auch
+        # zwischen den Erneuerungen – die würden den Takt verfälschen.)
         clock.seen(now, changed=bool(arrivals) and bool(prev))
         if new_ids or gone:
             self.version += 1
@@ -426,14 +477,18 @@ class RadarEngine(FeedEngine):
         now = time.time()
         rows = [r for r in self.store.listings_since(now - 86400) if r.get("sources")]
         first = {}
+        hide_kids = self.config.get("hide_kids", True)
+        found: dict[str, int] = {}          # alles, was eine Quelle gefunden hat (auch nicht als Erste)
         for r in rows:
             src = json.loads(r["sources"] or "[]")
             if src:
                 first[r["id"]] = src[0]
+                if not ((hide_kids and is_kids(r)) or is_junk(r)):
+                    for k in set(src):
+                        found[k] = found.get(k, 0) + 1
         if not first:
             return
         clicked, saved, hidden = self.clicked_ids(), self.saved_ids(), self.hidden_ids()
-        hide_kids = self.config.get("hide_kids", True)
         credit: dict[str, float] = {}
         new: dict[str, int] = {}
         for d in enrich([r for r in rows if r["id"] in first], self.profile(), self.store.id_clock(), now):
@@ -458,15 +513,16 @@ class RadarEngine(FeedEngine):
                 c -= 1
             credit[k] = credit.get(k, 0.0) + c
         self.explorer.set_good(credit, new)
-        self.source_stats = {k: {"new": new.get(k, 0), "good": round(credit.get(k, 0.0), 1)}
-                             for k in set(new) | set(credit)}
+        self.source_stats = {k: {"new": new.get(k, 0), "good": round(credit.get(k, 0.0), 1),
+                                 "found": found.get(k, 0)}
+                             for k in set(new) | set(credit) | set(found)}
         self.store.set_setting("explore_stats", self.explorer.state(now))
 
     def scan_overview(self) -> dict:
         """Was das Radar gerade scannt – für die Anzeige."""
         now = time.time()
         own = []
-        for sq in self.active_sources()[:30]:
+        for sq in self.scan_sources():
             c = self.clocks.get(sq.key)
             polls = [t for t in self.own_polls.get(sq.key, []) if now - t < 86400]
             st = self.source_stats.get(sq.key, {})
@@ -482,9 +538,25 @@ class RadarEngine(FeedEngine):
     # ---------- Regelmäßige Suchen verwalten ----------
     SETTING_KEYS = ("auto_searches", "auto_brands", "auto_saved", "explore", "hide_kids", "scan_rate")
 
+    def check_info(self, keys: list[str], now: float) -> dict:
+        """Wann zuletzt geprüft, wie oft (Abstand in der letzten halben Stunde), wann als Nächstes."""
+        last, gaps, nxt = 0.0, [], None
+        for k in keys:
+            c = self.clocks.get(k)
+            if c and c.last_poll:
+                last = max(last, c.last_poll)
+                n = c.next_in(now)
+                nxt = n if nxt is None else min(nxt, n)
+            p = [t for t in self.own_polls.get(k, []) if now - t < 1800]
+            if len(p) > 1:
+                gaps.append((p[-1] - p[0]) / (len(p) - 1))
+        return {"last": last or None, "every": round(sum(gaps) / len(gaps)) if gaps else None,
+                "next_in": round(nxt) if nxt is not None else None}
+
     def sources_overview(self) -> dict:
         cfg = self.config
         stats = self.source_stats
+        now = time.time()
         manual = []
         for i, spec in enumerate(cfg["sources"]):
             spec = {**spec, "domain": spec.get("domain") or cfg["domain"]}
@@ -492,11 +564,19 @@ class RadarEngine(FeedEngine):
             manual.append({"index": i, "spec": spec, "label": spec_label(clean_spec(spec)),
                            "queries": [q.label for q in qs],
                            "new": sum(stats.get(q.key, {}).get("new", 0) for q in qs),
+                           "found": sum(stats.get(q.key, {}).get("found", 0) for q in qs),
+                           **self.check_info([q.key for q in qs], now),
                            "good": round(sum(stats.get(q.key, {}).get("good", 0) for q in qs), 1)})
+        scanned = {s.key for s in self.scan_sources()}
         auto = [{"key": s.key, "label": s.label, "origin": s.origin, "spec": s.spec,
-                 "new": stats.get(s.key, {}).get("new", 0), "good": stats.get(s.key, {}).get("good", 0)}
+                 "new": stats.get(s.key, {}).get("new", 0), "good": stats.get(s.key, {}).get("good", 0),
+                 "found": stats.get(s.key, {}).get("found", 0), "scanned": s.key in scanned,
+                 **self.check_info([s.key], now)}
                 for s in self.active_sources() if s.origin != "manuell"]
+        budget = float(self.budget_now)
         return {"manual": manual, "auto": auto, "blocked": len(cfg.get("auto_blocked") or []),
+                "need": self.status.get("own_need", 0), "budget": round(budget),
+                "queries": len(scanned),
                 "settings": {k: cfg.get(k) for k in self.SETTING_KEYS}, "domain": cfg["domain"]}
 
     def save_source(self, spec: dict, index: int | None = None, block_keys: list[str] | None = None) -> dict:
@@ -742,7 +822,7 @@ class RadarEngine(FeedEngine):
                 "login_problem": (self.client.cookie_error if self.config.get("cookie")
                                   and not self.client.login_active() else None),
                 "enabled": self.config["enabled"], "last_error": self.current_error(),
-                "rate": self.status.get("rate", 0), "own": len(self.active_sources()[:30]),
+                "rate": self.status.get("rate", 0), "own": len(self.scan_sources()),
                 "paused_for": max(0, round(self.pause_until - now)),
                 "budget_now": round(self.budget_now), "budget": self.config.get("scan_rate", 40),
                 "throttled_recently": now - self.last_throttle < 1800,

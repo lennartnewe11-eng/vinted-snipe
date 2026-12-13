@@ -25,7 +25,10 @@ Suche.
 
 - **Neue Inserate nach Sekunden statt Minuten.** Gemessen: Vinted erneuert die Ergebnisse jeder
   Suche nur etwa alle 2 Minuten, jede Suche zu ihrem eigenen Zeitpunkt. Das Radar lernt diesen Takt
-  pro Quelle und fragt kurz vor der nächsten Erneuerung alle paar Sekunden nach, dazwischen kaum.
+  pro Quelle und fragt genau um die erwartete Erneuerung herum ab: einmal kurz davor, einmal
+  Sekunden danach (höchstens dreimal), dazwischen gar nicht. Ruhige Suchen, bei denen nichts Neues
+  kam, verbrauchen so kein Tempo für die anderen. In der Simulation mit 22 eigenen Suchen findet das
+  Radar ein neues Inserat im Median 4 Sekunden, nachdem Vinted es zeigt (vorher 61 Sekunden).
   Bis zu drei Abfragen laufen parallel, die Seiten werden komprimiert geladen (4,5× weniger Daten).
 - **Scannt durchgehend.** Deine Suchen (gespeicherte Quellen und deine letzten 12 Suchen) werden
   laufend erneut geprüft, jede in ihrem Vinted-Takt. In den Pausen dazwischen scannt das Radar
@@ -42,8 +45,11 @@ Suche.
   öfter gescannt, schwache seltener, neue bekommen erst einmal eine Chance. Unter **„Scannt
   laufend … · Details“** siehst du alle Suchen mit ihrem Ertrag, kannst eine passende Suche mit
   📌 als eigene übernehmen oder mit ✕ abwählen und das Tempo einstellen (sparsam 20, normal 30, zügig 40,
-  schnell 60 Anfragen pro Minute). Deine eigenen Suchen haben immer Vorrang, beim Abfragen und
-  im Feed: Was nur ein Lückenfüller gefunden hat, rutscht etwas nach unten, außer es passt zu dir.
+  schnell 60 Anfragen pro Minute). Deine eigenen Suchen haben immer Vorrang: Erst wird das Tempo
+  für ihre Abrufe in der nächsten Minute reserviert, Lückenfüller bekommen nur den Rest, und
+  selbst angelegte Suchen kommen vor automatischen. In „⚙ Meine Suchen“ steht bei jeder Suche,
+  wann sie zuletzt und wie oft sie geprüft wird. Reicht das Tempo für alle Suchen nicht, steht dort
+  ein Hinweis. Vorrang gilt auch im Feed: Was nur ein Lückenfüller gefunden hat, rutscht etwas nach unten, außer es passt zu dir.
   Auch beim Abgleich zählen Übersetzungen: Eine Suche „pullover“ nimmt „Pull Ralph Lauren“ mit.
 - **⚙ Meine Suchen** (oben links im Radar): Hier legst du die regelmäßigen Suchen selbst fest:
   Marken, Begriffe, **Kategorien** (Suchfeld über alle Vinted-Kategorien, dazu „nur Damen“/„nur

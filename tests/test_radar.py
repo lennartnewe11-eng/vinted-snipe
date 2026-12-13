@@ -54,13 +54,14 @@ class ClockTest(unittest.TestCase):
         self.assertTrue(c.due(0))
         c.seen(0, changed=False)
         self.assertFalse(c.due(10))
-        self.assertTrue(c.due(31))                 # Takt unbekannt: alle 30 s
-        c.seen(100, changed=True)                  # erste Erneuerung (Lücke > 20 s: Zeitpunkt = Abruf)
-        self.assertEqual(c.last_change, 100)
+        self.assertFalse(c.due(31))
+        self.assertTrue(c.due(46))                 # Takt unbekannt: alle 45 s
+        c.seen(100, changed=True)                  # erste Erneuerung (Lücke > 20 s: etwas davor ansetzen)
+        self.assertEqual(c.last_change, 92)
         c.seen(229, changed=False)
         c.seen(235, changed=True)                  # zwischen 229 und 235 erneuert -> 232
         self.assertEqual(c.last_change, 232)
-        self.assertAlmostEqual(c.period, 0.75 * 125 + 0.25 * 132)
+        self.assertAlmostEqual(c.period, 0.75 * 125 + 0.25 * 140)
         exp = 232 + c.period
         self.assertFalse(c.due(exp - 30))          # weit vor der Erneuerung: kein Abruf
         self.assertTrue(c.due(exp - 0.5))          # kurz davor
@@ -71,7 +72,7 @@ class ClockTest(unittest.TestCase):
         p = c.period
         c.last_poll = 0
         c.seen(c.last_change + 2 * p, changed=True)
-        self.assertAlmostEqual(c.period, p, places=3)
+        self.assertLess(abs(c.period - p), 2)
 
     def test_about_two_polls_per_refresh(self):
         c = SourceClock()
@@ -85,6 +86,21 @@ class ClockTest(unittest.TestCase):
                 last_seen_refresh = max(last_seen_refresh, n)
             t += 1
         self.assertLess(polls / (3600 / 125), 2.6)
+
+    def test_quiet_source_stops_after_three_polls(self):
+        c = SourceClock()
+        c.seen(0, changed=False)
+        c.seen(100, changed=True)
+        c.seen(222, changed=False)
+        c.seen(228, changed=True)                  # Takt bekannt, danach kommt nichts Neues mehr
+        polls, t = 0, 230.0
+        while t < 230 + 10 * 125:
+            if c.due(t):
+                polls += 1
+                c.seen(t, changed=False)
+            t += 1
+        self.assertLessEqual(polls, 10 * 3 + 1)     # höchstens 3 pro Erneuerung, nicht 8
+        self.assertGreaterEqual(polls, 10 * 2)      # aber jede Erneuerung wird geprüft
 
 
 class DisappearedTest(unittest.TestCase):

@@ -488,6 +488,9 @@ $('#openSources').addEventListener('click', e => { e.preventDefault(); openSourc
 $('#srcClose').addEventListener('click', closeSources);
 $('#srcOverlay').addEventListener('click', e => { if (e.target.id === 'srcOverlay') closeSources(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSources(); });
+setInterval(() => {      // Anzeige "geprüft vor …" aktuell halten, solange nicht bearbeitet wird
+  if ($('#srcOverlay').classList.contains('on') && !editing && !document.hidden) loadSources();
+}, 10000);
 async function loadSources() {
   try { srcData = await api('/api/v2/sources'); renderSources(); } catch (e) { $('#srcBody').textContent = String(e.message || e); }
   if (!cats) api('/api/categories?domain=' + (srcData ? srcData.domain : 'de')).then(c => { cats = c; }).catch(() => { cats = []; });
@@ -501,17 +504,26 @@ function specSummary(sp) {
   if (sp.price_from || sp.price_to) parts.push(`Preis ${sp.price_from || 0}–${sp.price_to || '∞'} €`);
   return parts.join(' · ') || '<i>alles</i>';
 }
+function checkTxt(x) {
+  if (!x.last) return 'noch nicht geprüft';
+  const every = x.every ? (x.every < 90 ? ` · etwa alle ${x.every} s` : ` · etwa alle ${Math.round(x.every / 60)} Min.`) : '';
+  return `geprüft ${ago(x.last)}${every}`;
+}
 function renderSources() {
   const d = srcData, st = d.settings;
+  const tight = d.need > d.budget * 0.9;
   const manual = d.manual.map(m => `<div class="src"><div class="what">${specSummary(m.spec)}
-      <div class="q">${m.queries.length} Abfrage${m.queries.length === 1 ? '' : 'n'}: ${esc(m.queries.slice(0, 6).join(' · '))}${m.queries.length > 6 ? ' …' : ''} · 24 Std.: ${m.new} neu, ${m.good} gute</div></div>
+      <div class="q">${m.queries.length} Abfrage${m.queries.length === 1 ? '' : 'n'}: ${esc(m.queries.slice(0, 6).join(' · '))}${m.queries.length > 6 ? ' …' : ''} </div>
+      <div class="q">${checkTxt(m)} · 24 Std.: ${m.found} gefunden, ${m.good} gute</div></div>
       <button data-edit="${m.index}">Bearbeiten</button><button data-del="${m.index}" title="Nicht mehr beobachten">Löschen</button></div>`).join('')
     || '<div class="small" style="padding:8px 0">Noch keine eigenen Suchen. Leg unten eine an.</div>';
   const auto = d.auto.map((a, i) => `<div class="src"><div class="what">${esc(a.label)} <span class="tag" style="font-size:11px;padding:1px 7px;border-radius:999px;background:var(--surface-2);color:var(--text-secondary)">${ORIGIN_LONG[a.origin] || esc(a.origin)}</span>
-      <div class="q">24 Std.: ${a.new} neu, ${a.good} gute</div></div>
+      <div class="q">${a.scanned ? checkTxt(a) : 'gerade nicht gescannt – zu viele Suchen'} · 24 Std.: ${a.found} gefunden, ${a.good} gute</div></div>
       <button data-adopt="${i}" title="Als eigene Suche übernehmen und anpassen, z. B. Kategorie Herren ergänzen">Übernehmen &amp; anpassen</button><button data-block="${esc(a.key)}" title="Diese Suche nicht mehr automatisch beobachten">✕</button></div>`).join('')
     || '<div class="small" style="padding:8px 0">Keine.</div>';
   $('#srcBody').innerHTML = `
+    <div class="small" style="margin-top:8px">Vinted erneuert die Ergebnisse jeder Suche etwa alle 2 Minuten. Das Radar lernt diesen Zeitpunkt und fragt Sekunden danach ab – öfter abzufragen bringt keine zusätzlichen Inserate. Deine Suchen haben Vorrang, Lückenfüller laufen nur mit dem Tempo, das übrig bleibt.</div>
+    ${tight ? `<div class="small" style="margin-top:8px;color:var(--warning-ink)">⚠ Deine ${d.queries} Abfragen brauchen etwa ${d.need} von ${d.budget} Anfragen pro Minute. Für Lückenfüller bleibt kaum etwas, und kommen mehr Suchen dazu, wird jede seltener geprüft. Tipp: Tempo auf „zügig“ stellen oder ähnliche Suchen zusammenfassen.</div>` : ''}
     <h3>Eigene Suchen</h3>${manual}
     <div id="editorSlot">${editing ? '' : '<button class="btn" id="newSrc" style="margin-top:10px">＋ Neue Suche</button>'}</div>
     <h3>Automatisch beobachtet</h3>
