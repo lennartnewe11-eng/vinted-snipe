@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vinted Snipe · Radar</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f5f6f7; --surface-1: #ffffff; --surface-2: #f0f2f4; --border: #e0e3e7;
+  --text-primary: #191919; --text-secondary: #666666;
+  --accent: #257de0; --muted: #b9c3cf;
+  --good: #0aac23; --good-ink: #067a18; --good-bg: #e7f7ea;
+  --warning-ink: #8a5a00; --warning-bg: #fff5dc;
+  --hot: #f18a59; --hot-ink: #9a3a0c; --hot-bg: #fdeee6;
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111111; --surface-1: #191919; --surface-2: #232323; --border: #2f2f2f;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --muted: #4a5360;
+    --good-ink: #4fd364; --good-bg: #133018; --warning-ink: #fbb315; --warning-bg: #3a2c0b;
+    --hot-ink: #f7a77f; --hot-bg: #3a1f12;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: inherit; }
+header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--border); }
+.hwrap { max-width: 1440px; margin: 0 auto; padding: 10px 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
+h1 small { font-weight: 500; color: var(--text-secondary); font-size: 13px; margin-left: 4px; }
+.links { display: flex; gap: 4px; }
+.links a { text-decoration: none; color: var(--text-secondary); padding: 6px 10px; border-radius: 8px; }
+.links a:hover { background: var(--surface-1); color: var(--text-primary); }
+.live { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-secondary); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.dot.on { background: var(--good); }
+.dot.busy { background: var(--accent); animation: blink 1s infinite; }
+.dot.err { background: #dc3c3d; }
+@keyframes blink { 50% { opacity: .35; } }
+button { font: inherit; cursor: pointer; }
+.btn { font-weight: 600; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .6; cursor: progress; }
+main { max-width: 1440px; margin: 0 auto; padding: 14px 24px 60px; }
+
+.bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
+.seg { display: inline-flex; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 6px 11px; color: var(--text-secondary); }
+.seg button.on { background: var(--accent); color: #fff; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none; }
+select, input[type=number], input[type=text] { font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; }
+input[type=number] { width: 80px; }
+.small { font-size: 12px; color: var(--text-secondary); }
+.summary { font-size: 13px; color: var(--text-secondary); margin: 4px 0 12px; }
+.summary b { color: var(--text-primary); }
+
+.newpill { position: fixed; top: 66px; left: 50%; transform: translateX(-50%); z-index: 30; display: none;
+  background: var(--accent); color: #fff; border: 0; border-radius: 999px; padding: 8px 16px; font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+
+.missed { margin-bottom: 16px; }
+.missed h2, .section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary); margin: 0 0 8px; font-weight: 600; }
+.strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+.mini { flex: 0 0 240px; width: 240px; overflow: hidden; display: flex; gap: 8px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px; text-decoration: none; }
+.mini img { width: 52px; height: 64px; object-fit: cover; border-radius: 6px; background: var(--surface-2); flex: none; }
+.mini > div { font-size: 12px; min-width: 0; flex: 1; overflow: hidden; }
+.mini .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini .sold { color: var(--hot-ink); font-weight: 600; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.card { position: relative; background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }
+.card.top { border-color: var(--hot); box-shadow: 0 0 0 1px var(--hot); }
+.card.fresh { animation: pop .6s ease-out; }
+@keyframes pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+.card a.open { text-decoration: none; display: flex; flex-direction: column; flex: 1; }
+.img { position: relative; aspect-ratio: 4/5; background: var(--surface-2); }
+.img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.badges { position: absolute; left: 6px; top: 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,.92); color: #191919; }
+.badge.new { background: var(--accent); color: #fff; }
+.badge.hot { background: var(--hot-bg); color: var(--hot-ink); }
+.badge.sus { background: var(--warning-bg); color: var(--warning-ink); }
+.badge.pick { background: #ede7fb; color: #4b2a9a; }
+.actions { position: absolute; right: 6px; top: 6px; z-index: 2; display: flex; gap: 4px; }
+.actions button { width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(255,255,255,.92); color: #191919; font-size: 15px; }
+.actions button.on { color: #d1335b; }
+.chance { padding: 8px 10px 0; }
+.meter { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--hot); border-radius: 3px; }
+.chance .lbl { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-secondary); margin-top: 3px; }
+.chance .lbl b { color: var(--hot-ink); }
+.body { padding: 6px 10px 10px; display: flex; flex-direction: column; gap: 3px; }
+.price { display: flex; align-items: baseline; gap: 8px; }
+.price b { font-size: 17px; }
+.disc { color: var(--good-ink); font-weight: 600; font-size: 13px; }
+.disc.weak { color: var(--text-secondary); font-weight: 500; }
+.disc small { font-weight: 400; color: var(--text-secondary); }
+.title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub, .meta { font-size: 12px; color: var(--text-secondary); }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.meta .hotv { color: var(--hot-ink); font-weight: 600; }
+.why { font-size: 12px; color: var(--text-secondary); border-top: 1px solid var(--border); padding-top: 5px; margin-top: 3px; }
+.why .me { color: var(--accent); }
+
+.empty { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px; text-align: center; }
+.empty h2 { margin: 0 0 6px; font-size: 18px; }
+.quickadd { display: flex; gap: 8px; justify-content: center; margin-top: 14px; flex-wrap: wrap; }
+.quickadd input { width: min(420px, 100%); }
+.foot { margin-top: 24px; font-size: 12px; color: var(--text-secondary); line-height: 1.6; }
+.error { background: #fdeaea; color: #8f1d1e; border: 1px solid #f3b9b9; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; display: none; }
+@media (prefers-color-scheme: dark) { .error { background: #3a1414; color: #f6b5b5; border-color: #5a2020; } }
+@media (max-width: 640px) { .hwrap, main { padding-left: 12px; padding-right: 12px; } .grid { grid-template-columns: repeat(2, 1fr); gap: 8px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="hwrap">
+    <h1>Vinted Snipe <small>Radar</small></h1>
+    <div class="links">
+      <a href="/klassisch#search">Suche</a>
+      <a href="/klassisch#saved">Gemerkt</a>
+      <a href="/klassisch#profile">Quellen &amp; Profil</a>
+    </div>
+    <div class="live">
+      <span id="liveText"><span class="dot"></span>verbindet …</span>
+      <button class="btn primary" id="refresh" title="Sofort neu sortieren und bei Vinted nachsehen (Taste R)">↻ Aktualisieren</button>
+    </div>
+  </div>
+</header>
+<button class="newpill" id="newPill"></button>
+<main>
+  <div class="error" id="err"></div>
+  <div class="bar">
+    <div class="seg" id="ageSeg" title="Wie lange die Inserate höchstens online sind">
+      <button data-v="0.5">30 Min.</button><button data-v="1">1 Std.</button><button data-v="3">3 Std.</button><button data-v="12">12 Std.</button>
+    </div>
+    <select id="sort" title="Sortierung">
+      <option value="score">Beste Gelegenheit</option>
+      <option value="chance">Schnellster Verkauf</option>
+      <option value="newest">Neueste</option>
+      <option value="discount">Größter Rabatt</option>
+      <option value="price">Preis aufsteigend</option>
+    </select>
+    <label class="check" title="Nur Inserate deutlich unter dem Median oder mit hoher Chance auf schnellen Verkauf"><input type="checkbox" id="dealsOnly" checked> Nur Gelegenheiten</label>
+    <label class="check"><input type="checkbox" id="onlyFlame"> 🔥 Nur Flamme</label>
+    <label class="check" title="Was du schon mehrmals oben gesehen und nicht angeklickt hast"><input type="checkbox" id="unseen"> Gesehene ausblenden</label>
+    <label class="check small">bis <input type="number" id="maxPrice" min="0" step="1" placeholder="€"> €</label>
+    <label class="check" title="Browser-Benachrichtigung, wenn ein neues Inserat sehr wahrscheinlich schnell weg ist"><input type="checkbox" id="notify"> 🔔 Melden</label>
+    <label class="check small">Größen <input type="text" id="sizes" placeholder="z. B. M, 42" style="width:110px"></label>
+  </div>
+  <div class="summary" id="summary"></div>
+  <div class="missed" id="missedBox" hidden>
+    <h2>Verpasst – gerade verkauft</h2>
+    <div class="strip" id="missed"></div>
+  </div>
+  <div id="empty" class="empty" hidden></div>
+  <div class="grid" id="grid"></div>
+  <div class="foot" id="foot"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, cur = 'EUR') => v == null ? '–' : Number(v).toLocaleString('de-DE', { style: 'currency', currency: cur || 'EUR' });
+function age(min) {
+  if (min < 1) return 'gerade eben';
+  if (min < 60) return `vor ${Math.round(min)} Min.`;
+  if (min < 48 * 60) return `vor ${(min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 })} Std.`;
+  return `vor ${Math.round(min / 1440)} Tagen`;
+}
+async function api(url, body) {
+  const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Fehler ${r.status}`);
+  return j;
+}
+function showError(e) { const b = $('#err'); b.textContent = e ? String(e.message || e) : ''; b.style.display = e ? 'block' : 'none'; }
+
+// ---------- Filter (bleiben im Browser gespeichert) ----------
+const state = Object.assign({ age: '3', sort: 'score', dealsOnly: true, onlyFlame: false, unseen: false, maxPrice: '', sizes: '', notify: false },
+  JSON.parse(localStorage.getItem('vs-radar') || '{}'));
+function syncControls() {
+  document.querySelectorAll('#ageSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === String(state.age)));
+  $('#sort').value = state.sort; $('#dealsOnly').checked = state.dealsOnly; $('#onlyFlame').checked = state.onlyFlame;
+  $('#unseen').checked = state.unseen; $('#notify').checked = state.notify && window.Notification && Notification.permission === 'granted'; $('#maxPrice').value = state.maxPrice; $('#sizes').value = state.sizes;
+}
+function saveState() { localStorage.setItem('vs-radar', JSON.stringify(state)); }
+document.querySelectorAll('#ageSeg button').forEach(b => b.addEventListener('click', () => { state.age = b.dataset.v; changed(); }));
+$('#sort').addEventListener('change', e => { state.sort = e.target.value; changed(); });
+for (const [id, key] of [['dealsOnly', 'dealsOnly'], ['onlyFlame', 'onlyFlame'], ['unseen', 'unseen']])
+  $('#' + id).addEventListener('change', e => { state[key] = e.target.checked; changed(); });
+let typing;
+for (const [id, key] of [['maxPrice', 'maxPrice'], ['sizes', 'sizes']])
+  $('#' + id).addEventListener('input', e => { state[key] = e.target.value; clearTimeout(typing); typing = setTimeout(changed, 350); });
+$('#notify').addEventListener('change', async e => {
+  if (e.target.checked && window.Notification && Notification.permission !== 'granted') {
+    const r = await Notification.requestPermission();
+    if (r !== 'granted') { e.target.checked = false; showError('Benachrichtigungen sind im Browser blockiert.'); }
+  }
+  state.notify = e.target.checked; saveState();
+});
+const notified = new Set();
+function notifyHot(items) {
+  if (!state.notify || !window.Notification || Notification.permission !== 'granted') return;
+  items.filter(d => (d.p_fast >= 0.6 || d.top) && !notified.has(d.id)).slice(0, 3).forEach(d => {
+    notified.add(d.id);
+    const n = new Notification(`${fmt(d.price, d.currency)} · ${Math.round(d.p_fast * 100)} % Chance: schnell weg`,
+      { body: `${d.title}${d.discount_pct > 0 ? ` · −${Math.round(d.discount_pct)} %` : ''}`, icon: d.image, tag: 'vs-' + d.id });
+    n.onclick = () => { window.open(d.url, '_blank'); n.close(); };
+  });
+}
+function changed() { syncControls(); saveState(); load({ markSeen: true, scrollTop: true }); }
+
+// ---------- Feed laden und zeichnen ----------
+let shownIds = new Set(), knownIds = null, lastVersion = -1, pendingNew = 0, loading = false;
+const freshIds = new Set();
+function query(markSeen) {
+  const p = new URLSearchParams({ max_age_h: state.age, sort: state.sort, deals_only: state.dealsOnly ? '1' : '0' });
+  if (state.onlyFlame) p.set('only_flame', '1');
+  if (state.unseen) p.set('unseen', '1');
+  if (state.maxPrice) p.set('max_price', state.maxPrice);
+  if (state.sizes) p.set('sizes', state.sizes);
+  if (markSeen) p.set('mark_seen', '1');
+  return '/api/v2/feed?' + p;
+}
+async function load({ markSeen = false, scrollTop = false, quiet = false } = {}) {
+  if (loading) return;
+  loading = true;
+  try {
+    const res = await api(query(markSeen));
+    showError(null);
+    const ids = res.items.map(d => d.id);
+    if (knownIds) {
+      const neu = res.items.filter(d => !knownIds.has(d.id));
+      neu.forEach(d => freshIds.add(d.id));
+      notifyHot(neu);
+    }
+    knownIds = new Set([...(knownIds || []), ...ids]);
+    render(res);
+    if (scrollTop) window.scrollTo({ top: 0, behavior: 'smooth' });
+    lastVersion = res.version;
+  } catch (e) { if (!quiet) showError(e); }
+  finally { loading = false; }
+}
+function chanceText(p) {
+  if (p >= 0.6) return 'sehr wahrscheinlich schnell weg';
+  if (p >= 0.4) return 'gute Chance auf schnellen Verkauf';
+  if (p >= 0.2) return 'mittlere Nachfrage';
+  return 'eher langsam';
+}
+function card(it) {
+  const cur = it.currency || 'EUR', d = it.discount_pct, pct = Math.round((it.p_fast || 0) * 100);
+  const sub = [it.brand, it.size, it.condition].filter(Boolean).map(esc).join(' · ');
+  const why = (it.reasons || []).filter(r => !/Likes? in/.test(r) && !(it.personal_reasons || []).includes(r));
+  const me = it.personal_reasons || [];
+  const src = (it.source_labels || []).map(esc).join(' · ');
+  const fresh = freshIds.has(it.id);
+  return `<div class="card${it.top ? ' top' : ''}${fresh ? ' fresh' : ''}" data-id="${it.id}">
+    <div class="actions">
+      <button data-act="${it.saved ? 'unsave' : 'save'}" class="${it.saved ? 'on' : ''}" title="${it.saved ? 'Nicht mehr merken' : 'Merken – der Feed lernt daraus'}">${it.saved ? '♥' : '♡'}</button>
+      <button data-act="hide" title="Nicht interessiert – Ähnliches kommt seltener">✕</button>
+    </div>
+    <a class="open" href="${esc(it.url)}" target="_blank" rel="noopener">
+      <div class="img"><img loading="lazy" src="${esc(it.image)}" alt="">
+        <div class="badges">
+          ${fresh ? '<span class="badge new">NEU</span>' : ''}
+          ${it.vinted_flame ? `<span class="badge hot" title="${esc(it.demand_text || 'Von Vinted als gefragt markiert')}">🔥 ${it.offers ? it.offers + ' Angebote' : 'gefragt'}</span>` : ''}
+          ${it.pick ? '<span class="badge pick" title="Steht in deinen persönlichen Vinted-Empfehlungen">Vinted empfiehlt</span>' : ''}
+          ${it.suspicious ? '<span class="badge sus" title="Sehr viel billiger als üblich: oft Fake, Defekt, Kindergröße oder nur Zubehör">⚠ prüfen</span>' : ''}
+        </div>
+      </div>
+      <div class="chance" title="Geschätzte Chance, dass das Inserat innerhalb einer Stunde nach dem Upload verkauft ist. Die Prognose lernt laufend aus beobachteten Verkäufen.">
+        <div class="meter"><i style="width:${Math.max(3, pct)}%"></i></div>
+        <div class="lbl"><span>${chanceText(it.p_fast || 0)}</span><b>${pct} %</b></div>
+      </div>
+      <div class="body">
+        <div class="price"><b>${fmt(it.price, cur)}</b>${d != null && d > 0 ? (it.ref_method === 'quelle'
+          ? `<span class="disc weak" title="Nur mit dem Median der ganzen Suche verglichen, nicht mit ähnlichen Inseraten – wenig aussagekräftig">−${Math.round(d)} % <small>unter Median der Suche</small></span>`
+          : `<span class="disc" title="Median von ${it.ref_n} ähnlichen Inseraten">−${Math.round(d)} % <small>unter Median ${fmt(it.ref_median, cur)}</small></span>`) : ''}</div>
+        <div class="title" title="${esc(it.title)}">${esc(it.title)}</div>
+        <div class="sub">${sub}</div>
+        <div class="meta">
+          <span>${age(it.age_min)}</span>
+          <span class="${it.favs >= 3 ? 'hotv' : ''}">♥ ${it.favs || 0}${it.favs ? ` · ${(it.likes_per_hour || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })}/Std.` : ''}</span>
+        </div>
+        ${(why.length || me.length) ? `<div class="why">${why.slice(0, 2).map(esc).join(' · ')}${why.length && me.length ? ' · ' : ''}${me.length ? `<span class="me">passt zu dir: ${me.slice(0, 2).map(esc).join(', ')}</span>` : ''}</div>` : ''}
+        ${src ? `<div class="sub">aus: ${src}</div>` : ''}
+      </div>
+    </a>
+  </div>`;
+}
+function render(res) {
+  const st = res.status || {};
+  const sources = (st.active_sources || []).length;
+  const empty = $('#empty');
+  if (!sources && !res.items.length) {
+    empty.hidden = false;
+    empty.innerHTML = `<h2>Was soll das Radar beobachten?</h2>
+      <div class="small">Marken oder Begriffe, durch Komma getrennt. Jede Marke wird als eigene Suche beobachtet.<br>
+      Genauer geht es (Kategorien, Größen, Ausschlusswörter) unter <a href="/klassisch#search">Suche</a> → „Als Feed-Quelle speichern“.</div>
+      <div class="quickadd"><input type="text" id="qaBrands" placeholder="Marken, z. B. Ralph Lauren, Carhartt, Nike">
+      <input type="text" id="qaTerms" placeholder="Begriffe (optional), z. B. hemd, jacke"><button class="btn primary" id="qaGo">Beobachten</button></div>`;
+    $('#qaGo').onclick = async () => {
+      const split = v => v.split(',').map(s => s.trim()).filter(Boolean);
+      const spec = { brands: split($('#qaBrands').value), terms: split($('#qaTerms').value) };
+      if (!spec.brands.length && !spec.terms.length) return;
+      try { await api('/api/sources/add', { spec }); await api('/api/feed/run', {}); empty.innerHTML = '<h2>Radar startet …</h2><div class="small">Die ersten Inserate erscheinen in wenigen Sekunden.</div>'; }
+      catch (e) { showError(e); }
+    };
+  } else empty.hidden = true;
+  if (sources && !res.items.length) {
+    empty.hidden = false;
+    empty.innerHTML = res.tracked
+      ? `<h2>Gerade keine passenden Gelegenheiten</h2><div class="small">${res.tracked} frische Inserate werden beobachtet, aber keins passt zu den Filtern. Lockere den Zeitraum oder „Nur Gelegenheiten“ – oder warte: neue Inserate erscheinen hier automatisch.</div>`
+      : `<h2>Das Radar sammelt die ersten Inserate …</h2><div class="small">Das dauert nur ein paar Sekunden.</div>`;
+  }
+  const grid = $('#grid');
+  grid.innerHTML = res.items.map(card).join('');
+  shownIds = new Set(res.items.map(d => d.id));
+  pendingNew = 0; $('#newPill').style.display = 'none';
+  const tops = res.items.filter(d => d.top).length;
+  $('#summary').innerHTML = res.items.length
+    ? `<b>${res.matching}</b> Gelegenheiten aus <b>${res.tracked}</b> frischen Inseraten${tops ? ` · <b>${tops}</b> mit 🔥 unter 2 Std. ganz oben` : ''}`
+    : '';
+  const missed = res.missed || [];
+  $('#missedBox').hidden = !missed.length;
+  $('#missed').innerHTML = missed.map(m => `<a class="mini" href="${esc(m.url)}" target="_blank" rel="noopener">
+    <img loading="lazy" src="${esc(m.image)}" alt=""><div><div class="t" title="${esc(m.title)}">${esc(m.title)}</div>
+    <div>${fmt(m.price, m.currency)}${m.discount_pct > 0 ? ` · −${Math.round(m.discount_pct)} %` : ''}</div>
+    <div class="sold">${m.sold_state === 'verkauft' ? 'verkauft' : 'weg'} nach ${Math.max(1, Math.round(m.sold_after_min))} Min.</div></div></a>`).join('');
+  const m = res.model || {};
+  const learn = m.observations
+    ? `Die Verkaufs-Prognose hat aus <b>${m.observations}</b> beobachteten Inseraten gelernt${m.accuracy != null ? `, Trefferquote ${Math.round(m.accuracy * 100)} %` : ''}${m.improvement != null ? ` (${m.improvement > 0 ? 'besser' : 'noch nicht besser'} als die Startwerte)` : ''}.`
+    : 'Die Verkaufs-Prognose startet mit Erfahrungswerten (Preisvorteil, Likes pro Stunde, Flamme) und lernt ab jetzt aus jedem beobachteten Verkauf.';
+  $('#foot').innerHTML = `${learn}<br>Letzte Stunde: ${m.sold_last_hour || 0} Inserate aus deinen Suchen verschwunden (meist verkauft)${m.median_minutes_to_sell != null ? `, im Median ${m.median_minutes_to_sell.toLocaleString('de-DE')} Min. nach dem ersten Auftauchen` : ''}.`;
+}
+
+// ---------- Aktionen auf Karten ----------
+$('#grid').addEventListener('click', async e => {
+  const card = e.target.closest('.card'); if (!card) return;
+  const id = +card.dataset.id, btn = e.target.closest('button[data-act]');
+  if (btn) {
+    e.preventDefault();
+    const act = btn.dataset.act;
+    try { await api('/api/event', { type: act, listing_id: id }); } catch (err) { return showError(err); }
+    if (act === 'hide') { card.style.transition = 'opacity .2s'; card.style.opacity = 0; setTimeout(() => card.remove(), 200); }
+    else { btn.dataset.act = act === 'save' ? 'unsave' : 'save'; btn.classList.toggle('on', act === 'save'); btn.textContent = act === 'save' ? '♥' : '♡'; }
+    return;
+  }
+  if (e.target.closest('a.open'))
+    navigator.sendBeacon('/api/event', new Blob([JSON.stringify({ type: 'click', listing_id: id })], { type: 'application/json' }));
+});
+
+// ---------- Aktualisieren: sofort neu sortieren und bei Vinted nachsehen ----------
+async function refresh() {
+  const b = $('#refresh'); b.disabled = true;
+  freshIds.clear();
+  api('/api/feed/run', {}).catch(() => {});
+  await load({ markSeen: true, scrollTop: true });
+  setTimeout(() => { b.disabled = false; }, 600);
+}
+$('#refresh').addEventListener('click', refresh);
+document.addEventListener('keydown', e => { if (e.key === 'r' && !e.metaKey && !e.ctrlKey && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) refresh(); });
+$('#newPill').addEventListener('click', () => load({ markSeen: true, scrollTop: true }));
+
+// ---------- Live: alle 3 s kurz nachfragen, Neues ohne Neuladen einblenden ----------
+async function pulse() {
+  try {
+    const p = await api('/api/v2/pulse');
+    const dot = p.last_error ? 'err' : p.running ? 'busy' : p.enabled ? 'on' : '';
+    const txt = !p.enabled ? 'pausiert' : p.running ? 'lädt …' : p.next_in > 0 ? `nächste Vinted-Erneuerung in ${p.next_in} s` : 'wartet auf Vinted';
+    $('#liveText').innerHTML = `<span class="dot ${dot}"></span>${txt}${p.new_last_10min ? ` · ${p.new_last_10min} neu in 10 Min.` : ''}${p.logged_in ? '' : ' · <a href="/klassisch#profile" title="Mit Login: Flamme und Vinteds persönliche Empfehlungen">nicht eingeloggt</a>'}`;
+    if (p.version !== lastVersion && !loading) {
+      if (window.scrollY < 200) await load({ quiet: true });
+      else {
+        const res = await api(query(false));
+        notifyHot(res.items.filter(d => knownIds && !knownIds.has(d.id)));
+        const neu = res.items.filter(d => !shownIds.has(d.id)).length;
+        lastVersion = res.version;
+        if (neu) { pendingNew = neu; const pill = $('#newPill'); pill.textContent = `▲ ${neu} neue Gelegenheit${neu > 1 ? 'en' : ''}`; pill.style.display = 'block'; }
+      }
+    }
+  } catch (e) { $('#liveText').innerHTML = '<span class="dot err"></span>keine Verbindung zum Programm'; }
+}
+syncControls();
+load({ markSeen: true }).then(pulse);
+setInterval(pulse, 3000);
+</script>
+</body>
+</html>

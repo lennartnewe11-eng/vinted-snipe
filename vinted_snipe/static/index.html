@@ -161,7 +161,7 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
 <body>
 <header>
   <div class="hwrap">
-    <h1>Vinted Snipe</h1>
+    <h1>Vinted Snipe <a href="/" style="font-size:13px;font-weight:500;margin-left:8px;color:var(--series-1);text-decoration:none">← zum Radar</a></h1>
     <nav>
       <button data-tab="feed" class="active">Feed</button>
       <button data-tab="search">Suche</button>
@@ -907,7 +907,8 @@ $('#resetProfile').onclick = async () => {
   $('#condChips').innerHTML = meta.conditions.map(c => `<label class="chip"><input type="checkbox" value="${c}"><span>${COND_NAMES[c]}</span></label>`).join('');
   restoreForm(feedForm, 'vs-feed-filters');
   syncRangeLabels(feedForm); syncRangeLabels(searchFilters);
-  showTab(localStorage.getItem('vs-tab') || 'feed');
+  const fromHash = location.hash.slice(1);
+  showTab(['feed', 'search', 'saved', 'profile'].includes(fromHash) ? fromHash : (localStorage.getItem('vs-tab') || 'search'));
   updateSavedCount();
   api('/api/categories?domain=de').then(c => categories = c).catch(() => {});
   pollStatus();

@@ -1,10 +1,10 @@
 # Vinted Snipe
 
 Beobachtet Vinted dauerhaft und zeigt dir **gerade hochgeladene Inserate, die deutlich unter dem
-üblichen Preis liegen und schon Aufmerksamkeit bekommen** (Likes, Vinted-Flamme, Angebote).
-Aus deinen Suchen, Klicks und gemerkten Inseraten lernt der Feed, was dir gefällt.
+üblichen Preis liegen und wahrscheinlich innerhalb von Minuten verkauft sind**. Aus deinen Klicks,
+gemerkten Inseraten und (mit Login) Vinteds eigenen Empfehlungen lernt es, was dir gefällt.
 
-![Screenshot](docs/screenshot.png)
+![Radar](docs/radar.png)
 
 ## Start
 
@@ -14,10 +14,47 @@ Benötigt nur Python 3.10 oder neuer, keine weiteren Pakete.
 python3 -m vinted_snipe
 ```
 
-Der Browser öffnet sich auf `http://localhost:8000/`. Solange das Programm läuft, prüft es im
-Hintergrund alle 2 Minuten auf neue Inserate. Die Daten liegen in `~/.vinted-snipe/data.db`.
+Der Browser öffnet sich auf `http://localhost:8000/` mit dem **Radar**. Die bisherige Oberfläche
+(Suche, Gemerkt, Quellen & Profil) liegt unter `http://localhost:8000/klassisch`. Die Daten liegen
+in `~/.vinted-snipe/data.db`.
 
-## So funktioniert's
+## Radar (Startseite)
+
+Das Radar ist der Feed in Version 2. Ziel: schneller und treffsicherer sein als Vinteds eigene
+Suche.
+
+- **Neue Inserate nach Sekunden statt Minuten.** Gemessen: Vinted erneuert die Ergebnisse jeder
+  Suche nur etwa alle 2 Minuten, jede Suche zu ihrem eigenen Zeitpunkt. Das Radar lernt diesen Takt
+  pro Quelle und fragt kurz vor der nächsten Erneuerung alle paar Sekunden nach, dazwischen kaum.
+  Bis zu drei Abfragen laufen parallel, die Seiten werden komprimiert geladen (4,5× weniger Daten).
+- **Live ohne Warten.** Die Seite fragt alle 3 Sekunden beim Programm nach. Neues erscheint von
+  selbst (Karte mit „NEU“); bist du weiter unten, erscheint oben „▲ 3 neue Gelegenheiten“.
+  **↻ Aktualisieren** (oder Taste **R**) sortiert sofort neu und schaut bei Vinted nach.
+- **Chance auf schnellen Verkauf.** Jede Karte zeigt, wie wahrscheinlich das Inserat innerhalb
+  einer Stunde nach dem Upload verkauft ist. Die Prognose startet mit Erfahrungswerten
+  (Preisvorteil, Likes pro Stunde, Flamme, Marke, Preis) und **lernt laufend dazu**: Das Radar merkt
+  sich frische Inserate, prüft eine Stunde später, ob sie verkauft sind, und passt das Modell an.
+  Wie gut es schon ist, steht unten auf der Seite.
+- **Verkauft erkennen.** Verschwindet ein Inserat aus der „Neueste“-Liste, obwohl es noch darin
+  stehen müsste, ist es meist verkauft. Stichproben auf der Inseratsseite bestätigen das. Die Leiste
+  **„Verpasst – gerade verkauft“** zeigt, was dir in den letzten 45 Minuten entgangen ist und nach
+  wie vielen Minuten.
+- **Echter Preisvorteil.** Gezählt wird vor allem der Abstand zum Median *ähnlicher* Inserate.
+  Der Median der ganzen Suche (eine Mütze neben lauter Jacken wirkt immer billig) zählt nur schwach
+  und ist auf der Karte grau.
+- **Vinteds Empfehlungen (mit Login).** Mit eingetragenem Vinted-Cookie lädt das Radar alle
+  2 Minuten deine persönlichen Vorschläge von der Vinted-Startseite. Sie erscheinen als
+  „Vinted empfiehlt“ und schärfen dein Geschmacksprofil.
+- **Bewertung** = Chance auf schnellen Verkauf (50 %) + Preisvorteil (32 %) + Frische (18 %),
+  gemischt mit „passt zu dir“ (15–30 %, je mehr das Radar über dich weiß). Inserate mit Flamme unter
+  2 Stunden stehen immer oben.
+- **Filter:** Zeitraum (30 Min. bis 12 Std.), Sortierung (beste Gelegenheit, schnellster Verkauf,
+  neueste, Rabatt, Preis), nur Gelegenheiten, nur Flamme, gesehene ausblenden, Höchstpreis, Größen.
+
+Quellen legst du unter *Suche → Als Feed-Quelle speichern* an oder direkt auf der leeren
+Startseite (Marken und Begriffe, durch Komma getrennt).
+
+## Klassische Ansicht (`/klassisch`)
 
 1. **Suche** – mehrere Begriffe, Marken und Kategorien auf einmal eingeben (z. B. Marken
    *Nike, Adidas*, Begriff *sneaker*, Kategorie *Herren › Sneaker*). Marken × Begriffe werden zu
@@ -114,8 +151,8 @@ Weboberfläche mit eigener Datenbank oder anderem Port:
 ## Hinweise
 
 Vinted hat keine offizielle API. Das Tool liest die normalen Webseiten aus; ändert Vinted das
-Format, muss `vinted_snipe/scraper.py` angepasst werden. Zwischen zwei Abrufen wartet es
-1 Sekunde. Zu viele Abfragen oder ein zu kurzes Intervall können dazu führen, dass Vinted
+Format, muss `vinted_snipe/scraper.py` angepasst werden. Es startet höchstens eine Abfrage pro
+Sekunde, höchstens drei gleichzeitig. Zu viele Abfragen oder ein zu kurzes Intervall können dazu führen, dass Vinted
 blockiert (HTTP 403/429). Die Nutzung erfolgt auf eigene Verantwortung im Rahmen der
 Nutzungsbedingungen von Vinted.
 

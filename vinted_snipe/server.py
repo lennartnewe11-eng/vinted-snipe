@@ -11,7 +11,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .feed import DEFAULT_CONFIG, DEPTHS, FeedEngine, SORTS
+from .feed import DEFAULT_CONFIG, DEPTHS, SORTS
+from .radar import RadarEngine
 from .scraper import CONDITIONS, DOMAINS, VintedError, query_from_vinted_url
 from .store import DEFAULT_DB, Store
 
@@ -21,7 +22,7 @@ STATIC = Path(__file__).parent / "static"
 class App:
     def __init__(self, db_path=DEFAULT_DB, delay: float = 1.0, start_feed: bool = True):
         self.store = Store(db_path)
-        self.engine = FeedEngine(self.store, delay=delay)
+        self.engine = RadarEngine(self.store, delay=delay)
         self._cat_lock = threading.Lock()
         self.jobs: dict[str, dict] = {}
         if start_feed:
@@ -128,8 +129,20 @@ class Handler(BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(u.query)
         g = lambda k, d="": (params.get(k) or [d])[0]
         eng = self.app.engine
-        if u.path in ("/", "/index.html"):
+        if u.path in ("/", "/app.html"):
+            self._send(200, (STATIC / "app.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path in ("/klassisch", "/index.html"):
             self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path == "/api/v2/feed":
+            def run():
+                f = _filters(params)
+                f["max_age_h"] = g("max_age_h") or 3
+                f["deals_only"] = g("deals_only", "1") in ("1", "true")
+                f["sort"] = g("sort", "score")
+                return eng.feed2(f, limit=int(g("limit", "120")))
+            self._run(run)
+        elif u.path == "/api/v2/pulse":
+            self._json(200, eng.pulse())
         elif u.path == "/api/meta":
             self._json(200, {"domains": {k: {"host": h, "currency": c} for k, (h, c) in DOMAINS.items()},
                              "conditions": list(CONDITIONS), "sorts": list(SORTS), "depths": DEPTHS})

@@ -7,6 +7,7 @@ Payload wird hier ausgelesen – eine offizielle API gibt es nicht.
 
 from __future__ import annotations
 
+import gzip
 import http.client
 import http.cookiejar
 import json
@@ -227,7 +228,7 @@ class _TransientError(Exception):
 class VintedClient:
     """Hält Cookies pro Länderseite und lädt Katalogseiten."""
 
-    def __init__(self, delay: float = 1.0, timeout: float = 25.0, cookie: str = ""):
+    def __init__(self, delay: float = 1.0, timeout: float = 25.0, cookie: str = "", parallel: int = 3):
         self.delay = delay
         self.timeout = timeout
         self.cookie = cookie.strip()
@@ -237,27 +238,38 @@ class VintedClient:
             ("User-Agent", USER_AGENT),
             ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
             ("Accept-Language", "de-DE,de;q=0.9,en;q=0.8"),
+            ("Accept-Encoding", "gzip"),       # ~4,5x weniger Daten (3,7 MB -> 0,8 MB je Seite)
         ]
         self._warmed: set[str] = set()
         self._last_request = 0.0
-        self._lock = threading.Lock()   # Feed und Suche teilen sich einen Client
+        self._space = threading.Lock()                 # Abstand zwischen zwei Anfragen
+        self._slots = threading.Semaphore(max(1, parallel))   # mehrere Anfragen gleichzeitig
+        self._lock = threading.Lock()
         self.requests = 0
+        self.bytes = 0
+
+    def _reserve_slot(self) -> None:
+        """Hält insgesamt ``delay`` Sekunden Abstand zwischen zwei Anfrage-Starts."""
+        with self._space:
+            now = time.monotonic()
+            start = max(now, self._last_request + self.delay)
+            self._last_request = start
+        if start > now:
+            time.sleep(start - now)
 
     def _get(self, url: str) -> str:
-        with self._lock:
-            wait = self.delay - (time.monotonic() - self._last_request)
-            if wait > 0:
-                time.sleep(wait)
-            for attempt in range(RETRIES + 1):
-                self._last_request = time.monotonic()
-                self.requests += 1
+        for attempt in range(RETRIES + 1):
+            self._reserve_slot()
+            with self._slots:
+                with self._lock:
+                    self.requests += 1
                 try:
                     return self._fetch(url)
                 except _TransientError as e:
                     if attempt == RETRIES:
                         raise VintedError(str(e)) from e
-                    time.sleep(RETRY_WAIT[attempt])
-            raise AssertionError("unreachable")
+            time.sleep(RETRY_WAIT[attempt])
+        raise AssertionError("unreachable")
 
     def _fetch(self, url: str) -> str:
         req = urllib.request.Request(url)
@@ -266,7 +278,12 @@ class VintedClient:
             req.add_header("Cookie", self.cookie)
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
-                return resp.read().decode("utf-8", errors="replace")
+                body = resp.read()
+                headers = getattr(resp, "headers", None)
+                if headers is not None and (headers.get("Content-Encoding") or "").lower() == "gzip":
+                    body = gzip.decompress(body)
+                self.bytes += len(body)
+                return body.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             if e.code in (403, 429):
                 raise VintedError(
@@ -312,6 +329,10 @@ class VintedClient:
         self._warm_up(query.domain)
         return parse_catalog_html(self._get(build_catalog_url(query, page)), query.domain)
 
+    def fetch_homepage(self, domain: str = "de") -> list[Listing]:
+        """Vinteds Empfehlungen von der Startseite (mit Login: deine persönlichen)."""
+        return parse_homepage_html(self._get(f"https://{DOMAINS[domain][0]}/"), domain)
+
     def fetch_item(self, url: str) -> "ItemDetails":
         try:
             return parse_item_html(self._get(url))
@@ -334,11 +355,75 @@ class ItemDetails:
     demand_text: str = ""          # Vinted-Hinweis bei hoher Nachfrage
     offers: int | None = None      # Zahl der Angebote, falls im Hinweis genannt
     reserved: bool = False
+    sold: bool = False             # verkauft: nicht mehr kaufbar, Käufer-Status-Baustein
+    can_buy: bool | None = None
     brand_id: str = ""
     category_path: list[str] = field(default_factory=list)
 
 
 _OFFER_NUM_RE = re.compile(r"(\d+)\s*(?:\w+\s+){0,3}?(?:Angebot|offre|offer|oferta|offert|aanbod|ofert)", re.I)
+
+
+def _bracket_end(text: str, start: int) -> int:
+    """Index der schließenden Klammer zu text[start] ('[' oder '{'), Zeichenketten beachtet."""
+    open_c = text[start]
+    close_c = "]" if open_c == "[" else "}"
+    depth, i, in_str = 0, start, False
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == open_c:
+            depth += 1
+        elif ch == close_c:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def parse_homepage_html(html: str, domain: str = "de") -> list[Listing]:
+    """Vinteds Startseiten-Feed ("Für dich", mit Login persönlich): die eingebetteten Inserate."""
+    text = _rsc_text(html)
+    host = DOMAINS[domain][0]
+    out: list[Listing] = []
+    for m in re.finditer(r'"initialData":\{"blocks":\[', text):
+        start = m.end() - 1
+        end = _bracket_end(text, start)
+        if end < 0:
+            continue
+        try:
+            blocks = json.loads(text[start:end + 1])
+        except json.JSONDecodeError:
+            continue
+        for b in blocks:
+            if not isinstance(b, dict) or b.get("type") != "item" or not isinstance(b.get("entity"), dict):
+                continue
+            e = dict(b["entity"])
+            pr = e.get("pricingDto") if isinstance(e.get("pricingDto"), dict) else {}
+            ask = pr.get("seller_original_asking_price") or pr.get("original_asking_price") or pr.get("order_price") or {}
+            if not isinstance(e.get("price"), dict) and ask.get("amount"):
+                e["price"] = {"amount": ask["amount"], "currencyCode": ask.get("currency_code") or "EUR"}
+            tot = pr.get("total_price") or {}
+            if not isinstance(e.get("totalItemPrice"), dict) and tot.get("amount"):
+                e["totalItemPrice"] = {"amount": tot["amount"]}
+            if isinstance(e.get("url"), str):
+                e["url"] = e["url"].split("?")[0]
+            for k in ("itemBox", "user"):
+                if not isinstance(e.get(k), dict):
+                    e[k] = {}
+            if not isinstance(e["itemBox"].get("badge"), dict):
+                e["itemBox"]["badge"] = None
+            l = _to_listing(e, host)
+            if l:
+                out.append(l)
+    return out
 
 
 def parse_item_html(html: str) -> ItemDetails:
@@ -352,6 +437,13 @@ def parse_item_html(html: str) -> ItemDetails:
         d.upload_text = m.group(1)
     m = re.search(r'"is_reserved":(true|false)', text)
     d.reserved = bool(m and m.group(1) == "true")
+    if m:
+        seg = text[max(0, m.start() - 3000): m.start() + 3000]
+        cb = re.search(r'"can_buy":(true|false)', seg)
+        if cb:
+            d.can_buy = cb.group(1) == "true"
+    # Verkauft: Vinted zeigt dann den Baustein "buyer_item_status" und man kann nicht mehr kaufen
+    d.sold = d.can_buy is False and not d.reserved and '"name":"buyer_item_status"' in text
     m = re.search(r'"summary_brand","id":"(\d+)"', text)
     if m:
         d.brand_id = m.group(1)

@@ -72,6 +72,24 @@ CREATE TABLE IF NOT EXISTS id_clock (
     max_id INTEGER NOT NULL
 );
 
+-- Verkaufs-Prognose: Merkmale eines Inserats kurz nach Upload und später das Ergebnis
+CREATE TABLE IF NOT EXISTS observations (
+    listing_id INTEGER PRIMARY KEY,
+    ts         REAL NOT NULL,
+    age_min    REAL,
+    x          TEXT NOT NULL,
+    p          REAL,
+    label      INTEGER,          -- 1 = in der ersten Stunde verkauft, 0 = nicht
+    labeled_ts REAL
+);
+
+-- Reihenfolge der letzten Abfrage je Quelle (zum Erkennen verschwundener = verkaufter Inserate)
+CREATE TABLE IF NOT EXISTS snapshots (
+    source_key TEXT PRIMARY KEY,
+    ts         REAL NOT NULL,
+    ids        TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS impressions (
     listing_id INTEGER PRIMARY KEY,
     first_ts   REAL NOT NULL,
@@ -105,10 +123,18 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
         self.lock = threading.RLock()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(listings)")}
+        for name, typ in (("gone_at", "REAL"), ("sold_state", "TEXT"), ("pick", "INTEGER DEFAULT 0")):
+            if name not in cols:
+                self._db.execute(f"ALTER TABLE listings ADD COLUMN {name} {typ}")
 
     # ---------- Inserate ----------
     def upsert_listings(self, listings: list[Listing], domain: str, source_key: str | None,
-                        from_new_feed: bool, baseline: bool, now: float | None = None) -> list[int]:
+                        from_new_feed: bool, baseline: bool, now: float | None = None,
+                        pick: bool = False) -> list[int]:
         """Speichert Inserate. Gibt IDs zurück, die zum ersten Mal gesehen wurden.
 
         ``baseline``: Die Quelle wurde schon einmal abgefragt – neue IDs sind also wirklich
@@ -126,12 +152,12 @@ class Store:
                         self._db.execute(
                             """INSERT INTO listings (id, domain, title, brand, size, condition, price,
                                total_price, currency, url, image, business, promoted, favs, first_favs,
-                               first_seen, last_seen, seen_in_new, hot, badge, sources)
-                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                               first_seen, last_seen, seen_in_new, hot, badge, sources, pick)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                             (l.id, domain, l.title, l.brand, l.size, l.condition, l.price, l.total_price,
                              l.currency, l.url, l.image, int(l.business_seller), int(l.promoted),
                              l.favourites, l.favourites, now, now, int(from_new_feed and baseline),
-                             int(l.hot), l.badge, json.dumps(sources)))
+                             int(l.hot), l.badge, json.dumps(sources), int(pick)))
                         self._db.execute("INSERT INTO fav_history VALUES (?,?,?)", (l.id, now, l.favourites))
                         new_ids.append(l.id)
                     else:
@@ -141,9 +167,12 @@ class Store:
                         self._db.execute(
                             """UPDATE listings SET price=?, total_price=?, title=?, favs=?, last_seen=?,
                                promoted=?, hot=MAX(hot, ?), badge=COALESCE(NULLIF(?, ''), badge),
-                               sources=?, gone=0 WHERE id=?""",
+                               sources=?, gone=0, pick=MAX(pick, ?),
+                               gone_at=CASE WHEN sold_state IN ('weg','verkauft','reserviert') THEN NULL ELSE gone_at END,
+                               sold_state=CASE WHEN sold_state IN ('weg','verkauft','reserviert') THEN NULL ELSE sold_state END
+                               WHERE id=?""",
                             (l.price, l.total_price, l.title, l.favourites, now, int(l.promoted),
-                             int(l.hot), l.badge, json.dumps(sources[-20:]), l.id))
+                             int(l.hot), l.badge, json.dumps(sources[-20:]), int(pick), l.id))
                         if l.favourites != row["favs"]:
                             self._db.execute("INSERT INTO fav_history VALUES (?,?,?)", (l.id, now, l.favourites))
                 self._db.execute("COMMIT")
@@ -151,6 +180,77 @@ class Store:
                 self._db.execute("ROLLBACK")
                 raise
         return new_ids
+
+    # ---------- Verkauft-Erkennung ----------
+    def get_snapshot(self, key: str) -> list[int]:
+        with self.lock:
+            r = self._db.execute("SELECT ids FROM snapshots WHERE source_key=?", (key,)).fetchone()
+        return json.loads(r[0]) if r else []
+
+    def put_snapshot(self, key: str, ids: list[int], now: float | None = None) -> None:
+        with self.lock:
+            self._db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?)",
+                             (key, now or time.time(), json.dumps(ids)))
+
+    def mark_gone(self, ids: list[int], now: float | None = None) -> list[int]:
+        """Inserate, die aus der Suche verschwunden sind (meist: verkauft). Gibt markierte IDs zurück."""
+        now = now or time.time()
+        out = []
+        with self.lock:
+            for i in ids:
+                cur = self._db.execute(
+                    "UPDATE listings SET gone_at=?, sold_state='weg' WHERE id=? AND sold_state IS NULL", (now, i))
+                if cur.rowcount:
+                    out.append(i)
+        return out
+
+    def set_sold_state(self, listing_id: int, state: str | None, now: float | None = None) -> None:
+        """state: verkauft | reserviert | geloescht | None (doch noch verfügbar)."""
+        with self.lock:
+            if state is None:
+                self._db.execute("UPDATE listings SET sold_state=NULL, gone_at=NULL WHERE id=?", (listing_id,))
+            else:
+                self._db.execute("UPDATE listings SET sold_state=?, gone_at=COALESCE(gone_at, ?) WHERE id=?",
+                                 (state, now or time.time(), listing_id))
+
+    # ---------- Beobachtungen für die Prognose ----------
+    def add_observation(self, listing_id: int, x: list[float], p: float, age_min: float,
+                        now: float | None = None) -> None:
+        with self.lock:
+            self._db.execute("INSERT OR IGNORE INTO observations (listing_id, ts, age_min, x, p) VALUES (?,?,?,?,?)",
+                             (listing_id, now or time.time(), age_min, json.dumps(x), p))
+
+    def observed_ids(self, ids: list[int]) -> set[int]:
+        out: set[int] = set()
+        with self.lock:
+            for k in range(0, len(ids), 500):
+                chunk = ids[k:k + 500]
+                out |= {r[0] for r in self._db.execute(
+                    f"SELECT listing_id FROM observations WHERE listing_id IN ({','.join('?' * len(chunk))})", chunk)}
+        return out
+
+    def open_observations(self) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self._db.execute(
+                """SELECT o.*, l.url, l.first_seen, l.gone_at, l.sold_state, l.brand, l.gone
+                   FROM observations o JOIN listings l ON l.id = o.listing_id WHERE o.label IS NULL""")]
+
+    def label_observation(self, listing_id: int, label: int, now: float | None = None) -> None:
+        with self.lock:
+            self._db.execute("UPDATE observations SET label=?, labeled_ts=? WHERE listing_id=?",
+                             (label, now or time.time(), listing_id))
+
+    def labeled_brands(self, since: float) -> list[tuple[str, int]]:
+        with self.lock:
+            return [(r[0] or "", r[1]) for r in self._db.execute(
+                """SELECT l.brand, o.label FROM observations o JOIN listings l ON l.id=o.listing_id
+                   WHERE o.label IS NOT NULL AND o.ts >= ?""", (since,))]
+
+    def recent_sales(self, since: float) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM listings WHERE gone_at >= ? AND sold_state IN ('weg','verkauft','reserviert')",
+                (since,))]
 
     def update_details(self, listing_id: int, **fields) -> None:
         if not fields:
@@ -202,6 +302,7 @@ class Store:
                              "(SELECT listing_id FROM events WHERE listing_id IS NOT NULL)", (cutoff,))
             self._db.execute("DELETE FROM fav_history WHERE ts < ?", (cutoff,))
             self._db.execute("DELETE FROM id_clock WHERE ts < ?", (time.time() - 2 * 86400,))
+            self._db.execute("DELETE FROM observations WHERE ts < ?", (time.time() - 45 * 86400,))
 
     def count_flames(self, since: float) -> int:
         """Inserate mit Vinted-Flamme oder Angebots-Hinweis seit ``since``."""

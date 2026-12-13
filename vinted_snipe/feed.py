@@ -26,6 +26,8 @@ DEFAULT_CONFIG = {
     "auto_searches": True,    # letzte Suchen automatisch beobachten
     "auto_brands": True,      # Lieblingsmarken aus dem Profil beobachten
     "auto_saved": True,       # zu gemerkten Inseraten passende Suchen beobachten
+    "picks": True,            # mit Login: Vinteds Empfehlungen von der Startseite einbeziehen
+    "label_checks": 3,        # Inseratsseiten je Wartung, um die Verkaufs-Prognose zu lernen
     "max_sources": 10,        # Abfragen pro Runde
     "detail_checks": 4,       # Inseratsseiten pro Runde (Likes, Angebote, Upload-Zeit)
     "cookie": "",             # optional: eigenes Vinted-Login

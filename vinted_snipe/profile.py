@@ -12,7 +12,8 @@ from .analysis import normalize
 from .pricing import _brand_key, is_new_condition, tokens
 
 HALF_LIFE_DAYS = 14
-WEIGHTS = {"click": 1.0, "save": 3.0, "hide": -2.5, "search": 1.5}
+# "pick" = Vinteds eigene Empfehlung für dich (Startseite mit Login): schwaches positives Signal
+WEIGHTS = {"click": 1.0, "save": 3.0, "hide": -2.5, "search": 1.5, "pick": 0.4}
 
 
 @dataclass
@@ -119,8 +120,11 @@ class Profile:
             if worst > 0.45:
                 s -= 0.6 * worst
             if best_ex and best >= 0.4:
-                verb = "gemerkten" if best_ex["saved"] else "angeklickten"
-                reasons.insert(0, f"ähnlich wie dein {verb} „{best_ex['title'][:40]}“")
+                if best_ex.get("only_pick"):
+                    reasons.insert(0, f"ähnlich wie Vinteds Empfehlung „{best_ex['title'][:40]}“")
+                else:
+                    verb = "gemerkten" if best_ex["saved"] else "angeklickten"
+                    reasons.insert(0, f"ähnlich wie dein {verb} „{best_ex['title'][:40]}“")
         # Größe erst nach dem Deckeln abziehen: sonst gleicht eine passende Marke sie aus
         return max(-1.0, min(1.0, s) - size_pen), reasons
 
@@ -206,9 +210,10 @@ def build_profile(events: list[dict], listings: dict[int, dict], now: float | No
         if not l:
             continue
         ex_map = pos_ex if w > 0 else neg_ex
-        ex = ex_map.get(l["id"]) or {**example(l), "w": 0.0, "saved": False, "ts": 0}
+        ex = ex_map.get(l["id"]) or {**example(l), "w": 0.0, "saved": False, "ts": 0, "only_pick": True}
         ex["w"] += abs(w)
         ex["saved"] = ex["saved"] or e["type"] == "save"
+        ex["only_pick"] = ex["only_pick"] and e["type"] == "pick"
         ex["ts"] = max(ex["ts"], e["ts"])
         ex_map[l["id"]] = ex
         b = _brand_key(l.get("brand", ""))
@@ -218,7 +223,8 @@ def build_profile(events: list[dict], listings: dict[int, dict], now: float | No
         for tok in tokens(l.get("title", ""), l.get("size", "")) - brand_tokens(l.get("brand", "")):
             words[tok] += w * 0.6
         if w > 0:
-            positive += 1
+            if e["type"] != "pick":
+                positive += 1
             if b:
                 brand_hits[b] += 1
             if l.get("size"):
