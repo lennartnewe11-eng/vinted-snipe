@@ -217,3 +217,90 @@ class RadarTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExploreTest(unittest.TestCase):
+    def test_matching_accepts_translations(self):
+        sq = expand_spec({"brands": ["Ralph Lauren"], "terms": ["pullover"]})[0]
+        self.assertTrue(sq.matches("Pull col rond Ralph Lauren", "Ralph Lauren"))
+        self.assertTrue(sq.matches("Maglione Ralph Lauren", "Ralph Lauren"))
+        self.assertFalse(sq.matches("Chemise Ralph Lauren", "Ralph Lauren"))
+        self.assertFalse(sq.matches("Pullman Bus Ralph", "Ralph Lauren"))      # nur die Marke reicht nicht
+
+    def test_candidates(self):
+        from vinted_snipe.explore import candidates
+        from vinted_snipe.profile import Profile
+        own = expand_spec({"brands": ["Ralph Lauren"], "terms": ["pullover"]}, "suche")
+        titles = ["Pull Ralph Lauren"] * 5 + ["Maglione Ralph Lauren"] * 3 + ["Trui Ralph Lauren"]
+        prof = Profile(brands={"carhartt": 1.0}, brand_names={"carhartt": "Carhartt"})
+        got = {f.sq.label: f.kind for f in candidates(own, prof, titles, "de", set())}
+        self.assertEqual(got.get("Ralph Lauren pull"), "uebersetzung")      # häufigste Übersetzung
+        self.assertEqual(got.get("Ralph Lauren maglione"), "uebersetzung")
+        self.assertEqual(got.get("Tommy Hilfiger pullover"), "marke")
+        self.assertEqual(got.get("Ralph Lauren"), "breiter")
+        self.assertEqual(got.get("Carhartt pullover"), "geschmack")
+        # mit einer reinen Marken-Suche "Ralph Lauren" sind Übersetzungen dieser Marke überflüssig
+        own2 = own + expand_spec({"brands": ["Ralph Lauren"]}, "suche")
+        labels = {f.sq.label for f in candidates(own2, prof, titles, "de", set())}
+        self.assertNotIn("Ralph Lauren pull", labels)
+        self.assertIn("Tommy Hilfiger pullover", labels)
+        blocked = {f.sq.key for f in candidates(own, prof, titles, "de", set()) if f.sq.label == "Ralph Lauren pull"}
+        self.assertNotIn("Ralph Lauren pull", {f.sq.label for f in candidates(own, prof, titles, "de", blocked)})
+
+    def test_explorer_prefers_productive_fillers_but_tries_new_ones(self):
+        from vinted_snipe.explore import Explorer, Filler
+        mk = lambda t: Filler(expand_spec({"terms": [t]})[0], "marke", "")
+        a, b, c = mk("a"), mk("b"), mk("c")
+        ex = Explorer()
+        ex.set_candidates([a, b, c])
+        t = 1000.0
+        for i in range(10):
+            ex.polled(a.sq.key, 5, t - 3000 + i)
+            ex.polled(b.sq.key, 5, t - 3000 + i)
+        ex.set_good({a.sq.key: 8.0, b.sq.key: 0.0}, {})
+        self.assertEqual(ex.next(t, set()).sq.key, c.sq.key)          # noch nie probiert
+        ex.polled(c.sq.key, 0, t)
+        self.assertEqual(ex.next(t, set()).sq.key, a.sq.key)          # c gerade abgefragt; a bringt mehr als b
+        self.assertIsNone(ex.next(t, {a.sq.key, b.sq.key}))
+        state = Explorer(ex.state(t))
+        self.assertEqual(len(state.stats[a.sq.key].polls), 10)
+
+
+class ScanTest(unittest.TestCase):
+    def test_radar_scans_own_searches_and_fills_gaps_within_budget(self):
+        store = Store(":memory:")
+        eng = RadarEngine(store)
+        fake = FakeClient()
+        fake.items = [L(i, 40, "Pull Ralph Lauren", "Ralph Lauren") for i in range(500, 400, -1)]
+        eng.client = fake
+        eng.brand_id = lambda name, domain: None
+        eng.update_config({"sources": [{"brands": ["Ralph Lauren"], "terms": ["pullover"]}],
+                           "auto_searches": False, "scan_rate": 40})
+        eng.pool.shutdown(wait=True)
+
+        class Inline:        # Aufträge sofort ausführen statt im Thread
+            def submit(self, fn):
+                fn()
+        eng.pool = Inline()
+        eng._tick()
+        own_key = eng.active_sources()[0].key
+        self.assertIn(own_key, eng.own_polls)
+        fillers = eng.explorer.summary(time.time())
+        self.assertTrue(any(f["kind"] == "uebersetzung" for f in fillers))
+        self.assertGreater(sum(f["polls"] for f in fillers), 0)            # Lücken genutzt
+        # eigene Suche hat Vorrang; über dem Tempo-Limit werden keine Lückenfüller mehr gestartet
+        before = fake.requests
+        eng._req_hist = [(time.time() - 60, fake.requests - 100)]
+        eng.clocks[own_key].force = False
+        eng._tick()
+        self.assertEqual(fake.requests, before)
+        res = eng.feed2({"deals_only": False})
+        self.assertTrue(res["items"])
+        self.assertTrue(any(l.startswith("passend: ") or l == "Ralph Lauren pullover"
+                            for d in res["items"] for l in d["source_labels"]))
+        ov = eng.scan_overview()
+        self.assertEqual(ov["own"][0]["label"], "Ralph Lauren pullover")
+        key = ov["fillers"][0]["key"]
+        eng.block_filler(key)
+        eng.refresh_fillers()
+        self.assertNotIn(key, eng.explorer.fillers)

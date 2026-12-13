@@ -59,6 +59,16 @@ input[type=number] { width: 80px; }
 .summary { font-size: 13px; color: var(--text-secondary); margin: 4px 0 12px; }
 .summary b { color: var(--text-primary); }
 
+.scan { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 12px; font-size: 13px; }
+.scan summary { cursor: pointer; color: var(--text-secondary); }
+.scan summary b { color: var(--text-primary); }
+.scan h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary); margin: 12px 0 6px; }
+.scan table { width: 100%; border-collapse: collapse; }
+.scan td, .scan th { text-align: left; padding: 5px 8px 5px 0; border-top: 1px solid var(--border); vertical-align: top; }
+.scan th { font-weight: 500; color: var(--text-secondary); font-size: 12px; border-top: 0; }
+.scan td.num, .scan th.num { text-align: right; white-space: nowrap; }
+.scan .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
+.scan .mini-btn { border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); border-radius: 6px; padding: 2px 8px; font-size: 12px; margin-left: 4px; }
 .newpill { position: fixed; top: 66px; left: 50%; transform: translateX(-50%); z-index: 30; display: none;
   background: var(--accent); color: #fff; border: 0; border-radius: 999px; padding: 8px 16px; font-weight: 600;
   box-shadow: 0 6px 20px rgba(0,0,0,.2); }
@@ -153,6 +163,10 @@ input[type=number] { width: 80px; }
     <label class="check" title="Browser-Benachrichtigung, wenn ein neues Inserat sehr wahrscheinlich schnell weg ist"><input type="checkbox" id="notify"> 🔔 Melden</label>
     <label class="check small">Größen <input type="text" id="sizes" placeholder="z. B. M, 42" style="width:110px"></label>
   </div>
+  <details class="scan" id="scan">
+    <summary id="scanLine">Scan startet …</summary>
+    <div id="scanBody" class="small">lädt …</div>
+  </details>
   <div class="summary" id="summary"></div>
   <div class="missed" id="missedBox" hidden>
     <h2>Verpasst – gerade verkauft</h2>
@@ -367,12 +381,51 @@ $('#refresh').addEventListener('click', refresh);
 document.addEventListener('keydown', e => { if (e.key === 'r' && !e.metaKey && !e.ctrlKey && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) refresh(); });
 $('#newPill').addEventListener('click', () => load({ markSeen: true, scrollTop: true }));
 
+// ---------- Was gescannt wird ----------
+const ORIGIN = { manuell: 'Quelle', suche: 'deine Suche', marke: 'oft angeklickt', gemerkt: 'zu Gemerktem' };
+const KIND = { uebersetzung: 'andere Sprache', marke: 'ähnliche Marke', breiter: 'breiter', geschmack: 'dein Geschmack' };
+function ago(ts) { if (!ts) return 'noch nie'; const s = Math.max(0, Math.round(Date.now() / 1000 - ts)); return s < 90 ? `vor ${s} s` : `vor ${Math.round(s / 60)} Min.`; }
+async function loadScan() {
+  try {
+    const sc = await api('/api/v2/scan');
+    const own = sc.own.map(o => `<tr><td>${esc(o.label)}</td><td><span class="tag">${ORIGIN[o.origin] || esc(o.origin)}</span></td>
+      <td class="num">${ago(o.last)}</td><td class="num">${o.period ? `alle ${o.period} s` : '–'}</td><td class="num">${o.new}</td><td class="num">${o.good}</td></tr>`).join('');
+    const fill = sc.fillers.map(f => `<tr data-key="${esc(f.key)}"><td>${esc(f.label)}<div class="small">${esc(f.reason)}</div></td>
+      <td><span class="tag">${KIND[f.kind] || esc(f.kind)}</span></td><td class="num">${f.polls}</td><td class="num">${f.new}</td>
+      <td class="num">${f.rate == null ? 'neu' : f.rate.toLocaleString('de-DE')}</td>
+      <td class="num"><button class="mini-btn" data-scan="adopt" title="Als eigene Suche dauerhaft beobachten">📌 übernehmen</button><button class="mini-btn" data-scan="block" title="Diese Suche nicht mehr scannen">✕</button></td></tr>`).join('');
+    $('#scanBody').innerHTML = `
+      <h3>Deine Suchen – werden laufend erneut geprüft</h3>
+      ${own ? `<table><tr><th>Suche</th><th>Herkunft</th><th class="num">zuletzt</th><th class="num">Vinted-Takt</th><th class="num">neu 24 Std.</th><th class="num">gute 24 Std.</th></tr>${own}</table>`
+        : '<div>Noch keine. Suche unter <a href="/klassisch#search">Suche</a> – jede Suche wird danach automatisch weiter beobachtet.</div>'}
+      <h3>Passende Suchen – Lückenfüller zwischendurch</h3>
+      ${!sc.explore ? '<div>Ausgeschaltet.</div>' : fill ? `<div style="margin-bottom:6px">Zwischen den Erneuerungen deiner Suchen scannt das Radar Suchen, die dazu passen, aber andere Inserate finden. Was gute Inserate bringt (Deal, schnell verkauft, von dir angeklickt oder gemerkt), wird öfter gescannt.</div>
+        <table><tr><th>Suche</th><th>Art</th><th class="num">Abrufe</th><th class="num">neu</th><th class="num">gute/Abruf</th><th></th></tr>${fill}</table>`
+        : '<div>Noch keine – sie entstehen aus deinen Suchen.</div>'}
+      <div style="margin-top:8px">Tempo: ${sc.rate} von höchstens ${sc.budget} Anfragen pro Minute · <label class="check" style="display:inline-flex"><input type="checkbox" id="exploreOn" ${sc.explore ? 'checked' : ''}> passende Suchen scannen</label>
+      · <select id="scanRate">${[[20, 'sparsam'], [40, 'normal'], [70, 'schnell']].map(([v, l]) => `<option value="${v}" ${+sc.budget === v ? 'selected' : ''}>${l} (${v}/Min.)</option>`).join('')}</select></div>`;
+  } catch (e) { $('#scanBody').textContent = String(e.message || e); }
+}
+$('#scan').addEventListener('toggle', () => { if ($('#scan').open) loadScan(); });
+$('#scanBody').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-scan]'); if (!b) return;
+  const key = b.closest('tr').dataset.key;
+  try { await api(`/api/v2/scan/${b.dataset.scan}`, { key }); loadScan(); } catch (err) { showError(err); }
+});
+$('#scanBody').addEventListener('change', async e => {
+  if (e.target.id === 'exploreOn') await api('/api/config', { explore: e.target.checked }).catch(showError);
+  if (e.target.id === 'scanRate') await api('/api/config', { scan_rate: +e.target.value }).catch(showError);
+  loadScan();
+});
+setInterval(() => { if ($('#scan').open) loadScan(); }, 10000);
+
 // ---------- Live: alle 3 s kurz nachfragen, Neues ohne Neuladen einblenden ----------
 async function pulse() {
   try {
     const p = await api('/api/v2/pulse');
     const dot = p.last_error ? 'err' : p.running ? 'busy' : p.enabled ? 'on' : '';
     const txt = !p.enabled ? 'pausiert' : p.running ? 'lädt …' : p.next_in > 0 ? `nächste Vinted-Erneuerung in ${p.next_in} s` : 'wartet auf Vinted';
+    $('#scanLine').innerHTML = `Scannt laufend <b>${p.own}</b> ${p.own === 1 ? 'deiner Suchen' : 'deiner Suchen'}${p.fillers ? ` und <b>${p.fillers}</b> passende` : ''} · ${p.rate} Anfragen/Min. · <u>Details</u>`;
     $('#liveText').innerHTML = `<span class="dot ${dot}"></span>${txt}${p.new_last_10min ? ` · ${p.new_last_10min} neu in 10 Min.` : ''}${p.logged_in ? '' : ' · <a href="/klassisch#profile" title="Mit Login: Flamme und Vinteds persönliche Empfehlungen">nicht eingeloggt</a>'}`;
     if (p.version !== lastVersion && !loading) {
       if (window.scrollY < 200) await load({ quiet: true });

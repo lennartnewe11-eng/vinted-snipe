@@ -143,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
             self._run(run)
         elif u.path == "/api/v2/pulse":
             self._json(200, eng.pulse())
+        elif u.path == "/api/v2/scan":
+            self._run(eng.scan_overview)
         elif u.path == "/api/meta":
             self._json(200, {"domains": {k: {"host": h, "currency": c} for k, (h, c) in DOMAINS.items()},
                              "conditions": list(CONDITIONS), "sorts": list(SORTS), "depths": DEPTHS})
@@ -225,6 +227,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.app.store.clear_events()
                 eng.invalidate_profile()
                 return {"ok": True}
+            self._run(run)
+        elif u.path in ("/api/v2/scan/adopt", "/api/v2/scan/block"):
+            def run():
+                key = str(self._body().get("key") or "")
+                return eng.adopt_filler(key) if u.path.endswith("adopt") else eng.block_filler(key)
             self._run(run)
         elif u.path == "/api/feed/run":
             eng.run_now()

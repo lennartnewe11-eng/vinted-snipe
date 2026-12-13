@@ -25,6 +25,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
+from .explore import Explorer, candidates
 from .feed import (FeedEngine, SORTS, SourceQuery, apply_filters, diversify, enrich)
 from .predict import HORIZON_MIN, SellModel, brand_sell_rates, features, ref_trust, sell_label
 from .profile import Profile, build_profile
@@ -113,6 +114,11 @@ class RadarEngine(FeedEngine):
         self._last_picks = 0.0
         self.picks_count = 0
         self.new_log: list[tuple[float, int]] = []      # (Zeit, neue Inserate) für Statistik
+        self.explorer = Explorer(store.get_setting("explore_stats") or {})
+        self._last_cands = 0.0
+        self._req_hist: list[tuple[float, int]] = []    # (Zeit, Anfragen gesamt) für das Tempo
+        self.source_stats: dict[str, dict] = {}         # je Quelle: neu/gut in 24 Std.
+        self.own_polls: dict[str, list[float]] = {}
         self.status.update(phase="startet", radar=True)
         self._load_rates()
 
@@ -153,42 +159,95 @@ class RadarEngine(FeedEngine):
         self.pool.submit(run)
         return True
 
+    def rate_per_min(self, now: float) -> float:
+        """Anfragen an Vinted in der letzten Minute."""
+        self._req_hist.append((now, self.client.requests))
+        self._req_hist = [(t, n) for t, n in self._req_hist if now - t <= 65]
+        t0, n0 = self._req_hist[0]
+        return (self.client.requests - n0) * 60 / max(30.0, now - t0)
+
     def _tick(self):
         cfg = self.config
         now = time.time()
         if not cfg["enabled"]:
             self.status["phase"] = "pausiert"
             return
-        sources = self.active_sources()[: max(1, cfg["max_sources"])]
+        budget = cfg.get("scan_rate", 40)
+        rate = self.rate_per_min(now)
+        self.status["rate"] = round(rate)
+        sources = self.active_sources()[:30]
+        # 1. deine Suchen: nach Takt, die am längsten fälligen zuerst
+        due = []
         for sq in sources:
             clock = self.clocks.setdefault(sq.key, SourceClock())
             if clock.due(now):
-                self._submit(sq.key, self.poll_source, sq)
-        if cfg.get("cookie") and cfg.get("picks", True) and now - self._last_picks > 110:
+                due.append((clock.last_poll, sq))
+        due.sort(key=lambda x: x[0])
+        for _, sq in due:
+            if rate >= budget and not self.clocks[sq.key].force:
+                break
+            if self._submit(sq.key, self.poll_own, sq):
+                rate += 1
+        if cfg.get("cookie") and cfg.get("picks", True) and now - self._last_picks > 110 and rate < budget:
             if self._submit(PICKS_KEY, self.poll_picks):
                 self._last_picks = now
+        # 2. Lückenfüller: passende Suchen, solange Tempo übrig ist
+        if cfg.get("explore", True):
+            if now - self._last_cands > 300 or not self.explorer.fillers:
+                self.refresh_fillers()
+            while rate < budget * 0.85 and len(self.inflight) < 2:
+                f = self.explorer.next(now, self.inflight)
+                if not f or not self._submit(f.sq.key, self.poll_filler, f):
+                    break
+                rate += 1
         if now - self._last_maint > 30 and len(self.inflight) < 2:
             if self._submit("maint", self.maintenance):
                 self._last_maint = now
         nxt = [self.clocks[s.key].next_in(now) for s in sources if s.key in self.clocks]
         self.status["next_run"] = now + (min(nxt) if nxt else 30)
-        self.status["phase"] = "beobachtet Vinted" if not self.inflight else "lädt"
+        self.status["phase"] = "scannt Vinted" if self.inflight else "beobachtet Vinted"
+
+    def update_config(self, changes: dict) -> dict:
+        cfg = super().update_config(changes)
+        self._last_cands = 0.0          # Quellen geändert: Lückenfüller neu ableiten
+        return cfg
+
+    def refresh_fillers(self) -> None:
+        now = time.time()
+        self._last_cands = now
+        cfg = self.config
+        titles = [r["title"] for r in self.store.listings_since(now - 6 * 3600)[:4000]]
+        self.explorer.set_candidates(candidates(self.active_sources(), self.profile(), titles,
+                                                cfg["domain"], set(cfg.get("explore_blocked") or [])))
+
+    def poll_own(self, sq: SourceQuery) -> int:
+        n = self.poll_source(sq)
+        polls = self.own_polls.setdefault(sq.key, [])
+        polls.append(time.time())
+        del polls[:-500]
+        return n
+
+    def poll_filler(self, f) -> int:
+        n = self.poll_source(f.sq)
+        self.explorer.polled(f.sq.key, n, time.time())
+        return n
 
     def run_now(self) -> None:
         for c in self.clocks.values():
             c.force = True
+        self._last_cands = 0
         self._last_picks = 0
         self._wake.set()
         if not (self._thread and self._thread.is_alive()):
             # pausiert: einmal alle Quellen direkt abfragen
-            for sq in self.active_sources()[: self.config["max_sources"]]:
-                self._submit(sq.key, self.poll_source, sq)
+            for sq in self.active_sources()[:30]:
+                self._submit(sq.key, self.poll_own, sq)
 
     def run_cycle(self) -> dict:
         """Einmal alle Quellen abfragen und auswerten (für Tests und "Jetzt prüfen" ohne Schleife)."""
-        for sq in self.active_sources()[: self.config["max_sources"]]:
+        for sq in self.active_sources()[:30]:
             try:
-                self.poll_source(sq)
+                self.poll_own(sq)
             except VintedError as e:
                 self.status["last_error"] = str(e)
         self.maintenance(item_checks=False)
@@ -271,9 +330,82 @@ class RadarEngine(FeedEngine):
                 except VintedError as e:
                     self.status["last_error"] = str(e)
         self._load_rates()
+        self._source_credit()
         self.cycle_no += 1
         if self.cycle_no % 120 == 1:
             self.store.prune()
+
+    def _source_credit(self) -> None:
+        """Was jede Quelle in 24 Std. gebracht hat. Gezählt wird nur, wer ein Inserat ZUERST fand."""
+        now = time.time()
+        rows = [r for r in self.store.listings_since(now - 86400) if r.get("sources")]
+        first = {}
+        for r in rows:
+            src = json.loads(r["sources"] or "[]")
+            if src:
+                first[r["id"]] = src[0]
+        if not first:
+            return
+        clicked, saved, hidden = self.clicked_ids(), self.saved_ids(), self.hidden_ids()
+        credit: dict[str, float] = {}
+        new: dict[str, int] = {}
+        for d in enrich([r for r in rows if r["id"] in first], self.profile(), self.store.id_clock(), now):
+            if d["age_min"] > 180:
+                continue          # alte Inserate (z. B. beim ersten Abruf mitgeladen) zählen nicht
+            k = first[d["id"]]
+            new[k] = new.get(k, 0) + 1
+            p = self.model.predict(self._features(d))
+            disc = (d["discount_pct"] or 0) * ref_trust(d)
+            c = 0.0
+            if (disc >= 15 or p >= 0.45) and not d["suspicious"]:
+                c += 1
+            if d["personal"] >= 0.3:
+                c += 0.5
+            if d["id"] in clicked:
+                c += 2
+            if d["id"] in saved:
+                c += 4
+            if d["id"] in hidden:
+                c -= 1
+            credit[k] = credit.get(k, 0.0) + c
+        self.explorer.set_good(credit, new)
+        self.source_stats = {k: {"new": new.get(k, 0), "good": round(credit.get(k, 0.0), 1)}
+                             for k in set(new) | set(credit)}
+        self.store.set_setting("explore_stats", self.explorer.state(now))
+
+    def scan_overview(self) -> dict:
+        """Was das Radar gerade scannt – für die Anzeige."""
+        now = time.time()
+        own = []
+        for sq in self.active_sources()[:30]:
+            c = self.clocks.get(sq.key)
+            polls = [t for t in self.own_polls.get(sq.key, []) if now - t < 86400]
+            st = self.source_stats.get(sq.key, {})
+            own.append({"key": sq.key, "label": sq.label, "origin": sq.origin,
+                        "last": c.last_poll if c and c.last_poll else None,
+                        "period": round(c.period) if c and c.last_change else None,
+                        "polls": len(polls), "new": st.get("new", 0), "good": st.get("good", 0)})
+        cfg = self.config
+        return {"own": own, "fillers": self.explorer.summary(now) if cfg.get("explore", True) else [],
+                "explore": cfg.get("explore", True), "rate": self.status.get("rate", 0),
+                "budget": cfg.get("scan_rate", 40), "blocked": len(cfg.get("explore_blocked") or [])}
+
+    def adopt_filler(self, key: str) -> dict:
+        f = self.explorer.fillers.get(key)
+        if not f:
+            raise ValueError("Diese Suche gibt es nicht mehr")
+        cfg = self.config
+        cfg["sources"].append({k: v for k, v in (f.sq.spec or {}).items() if k != "name"})
+        self.update_config({"sources": cfg["sources"]})
+        self._last_cands = 0
+        return {"ok": True}
+
+    def block_filler(self, key: str) -> dict:
+        cfg = self.config
+        blocked = list(dict.fromkeys((cfg.get("explore_blocked") or []) + [key]))[-300:]
+        self.update_config({"explore_blocked": blocked})
+        self.explorer.fillers.pop(key, None)
+        return {"ok": True}
 
     def _features(self, d: dict) -> list[float]:
         return features(d, self.brand_rates, self.base_rate)
@@ -369,7 +501,10 @@ class RadarEngine(FeedEngine):
         now = time.time()
         max_age_h = float(filters.get("max_age_h") or 3)
         active = {s.key: s for s in self.active_sources()}
-        keys = set(active) | {PICKS_KEY}
+        labels = {k: s.label for k, s in active.items()}
+        labels.update({k: f"passend: {f.sq.label}" for k, f in self.explorer.fillers.items()})
+        keys = set(labels) | {PICKS_KEY}
+        own = set(active)
         rows = [l for l in self.store.listings_since(now - (max_age_h + 1) * 3600)
                 if not l["gone"] and set(json.loads(l["sources"] or "[]")) & keys]
         hidden, saved, clicked = self.hidden_ids(), self.saved_ids(), self.clicked_ids()
@@ -381,7 +516,7 @@ class RadarEngine(FeedEngine):
         live, sold = [], []
         for d in items:
             d["saved"] = d["id"] in saved
-            d["source_labels"] = ([active[k].label for k in d["sources"] if k in active][:2]
+            d["source_labels"] = ([labels[k] for k in d["sources"] if k in labels][:2]
                                   + (["Vinted-Empfehlung"] if d.get("pick") else []))
             x = self._features(d)
             p = self.model.predict(x)
@@ -393,6 +528,10 @@ class RadarEngine(FeedEngine):
             rest = 1 - w_me
             d["score"] = round(100 * (rest * (0.50 * p + 0.32 * deal + 0.18 * d["fresh"])
                                       + w_me * (d["personal"] + 1) / 2), 1)
+            if not (set(d["sources"]) & own) and not d.get("pick"):
+                # nur von einem Lückenfüller gefunden: zählt etwas weniger, außer es passt zu dir
+                d["filler_only"] = True
+                d["score"] = round(d["score"] - 8 * (1 - max(0.0, d["personal"])), 1)
             n_seen = seen.get(d["id"], 0)
             d["seen_count"] = n_seen
             if n_seen >= 3 and d["id"] not in clicked and not d["saved"]:
@@ -446,4 +585,6 @@ class RadarEngine(FeedEngine):
                 "next_in": max(0, round((nxt or now) - now)), "last_cycle": self.status.get("last_cycle"),
                 "new_last_10min": sum(n for t, n in self.new_log if now - t < 600),
                 "picks": self.picks_count, "logged_in": bool(self.config.get("cookie")),
-                "enabled": self.config["enabled"], "last_error": self.status.get("last_error")}
+                "enabled": self.config["enabled"], "last_error": self.status.get("last_error"),
+                "rate": self.status.get("rate", 0), "own": len(self.active_sources()[:30]),
+                "fillers": len(self.explorer.fillers) if self.config.get("explore", True) else 0}

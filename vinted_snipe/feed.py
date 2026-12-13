@@ -12,6 +12,7 @@ import traceback
 from dataclasses import dataclass
 
 from .analysis import normalize, parse_size_list, price_stats
+from .words import term_in
 from .exhaustive import crawl, crawl_newest, weighted_histogram, weighted_stats
 from .pricing import _brand_key, compute_references
 from .profile import Profile, build_profile
@@ -28,7 +29,10 @@ DEFAULT_CONFIG = {
     "auto_saved": True,       # zu gemerkten Inseraten passende Suchen beobachten
     "picks": True,            # mit Login: Vinteds Empfehlungen von der Startseite einbeziehen
     "label_checks": 3,        # Inseratsseiten je Wartung, um die Verkaufs-Prognose zu lernen
-    "max_sources": 10,        # Abfragen pro Runde
+    "max_sources": 10,        # Abfragen pro Runde (klassischer Feed)
+    "explore": True,          # Radar: zwischendurch passende Suchen scannen (Lückenfüller)
+    "scan_rate": 40,          # Radar: höchstens so viele Anfragen pro Minute
+    "explore_blocked": [],    # Radar: Lückenfüller, die der Nutzer nicht mehr will
     "detail_checks": 4,       # Inseratsseiten pro Runde (Likes, Angebote, Upload-Zeit)
     "cookie": "",             # optional: eigenes Vinted-Login
 }
@@ -63,8 +67,9 @@ class SourceQuery:
     brand: str = ""
     term: str = ""
     exclude: tuple[str, ...] = ()
-    origin: str = "manuell"      # manuell | suche | marke
+    origin: str = "manuell"      # manuell | suche | marke | gemerkt | passend
     strict_term: bool = True     # ohne Kategorie müssen alle Suchwörter im Titel stehen
+    spec: dict | None = None     # die (bereinigte) Suche, aus der diese Abfrage stammt
 
     def matches(self, title: str, brand: str) -> bool:
         hay = normalize(f"{title} {brand}")
@@ -75,7 +80,7 @@ class SourceQuery:
                 return False
         if self.term and self.strict_term:
             words = [w for w in normalize(self.term).replace("'", "").split() if len(w) >= 2]
-            if not all(w in hay for w in words):
+            if not all(term_in(hay, w) for w in words):      # auch übersetzt ("pull" für "pullover")
                 return False
         return not any(normalize(w) in hay for w in self.exclude if w.strip())
 
@@ -148,7 +153,8 @@ def expand_spec(spec: dict, origin: str = "manuell") -> list[SourceQuery]:
         if spec["categories"]:
             label += " in " + ", ".join(c["title"] for c in spec["categories"][:2])
         out.append(SourceQuery(key=key, label=label, query=q, brand=brand, term=term,
-                               exclude=tuple(spec["exclude"]), origin=origin, strict_term=not cats))
+                               exclude=tuple(spec["exclude"]), origin=origin, strict_term=not cats,
+                               spec=spec))
     return out
 
 
@@ -407,6 +413,7 @@ class FeedEngine:
         cfg["interval"] = max(45, int(cfg["interval"]))
         cfg["max_sources"] = max(1, min(30, int(cfg["max_sources"])))
         cfg["detail_checks"] = max(0, min(20, int(cfg["detail_checks"])))
+        cfg["scan_rate"] = max(10, min(120, int(cfg.get("scan_rate") or 40)))
         cfg["sources"] = [clean_spec(s) for s in cfg["sources"]]
         self.store.set_setting("feed_config", cfg)
         self.client.cookie = (cfg.get("cookie") or "").strip()
@@ -433,7 +440,7 @@ class FeedEngine:
             out += expand_spec({**spec, "domain": spec.get("domain") or cfg["domain"]}, "manuell")
         prof = self.profile()
         if cfg["auto_searches"]:
-            for spec in prof.searches[:5]:
+            for spec in prof.searches[:12]:       # deine letzten Suchen regelmäßig erneut prüfen
                 out += expand_spec(spec, "suche")
         if cfg["auto_brands"]:
             # nur Marken, die mehrfach angeklickt/gemerkt wurden

@@ -27,6 +27,24 @@ Suche.
   Suche nur etwa alle 2 Minuten, jede Suche zu ihrem eigenen Zeitpunkt. Das Radar lernt diesen Takt
   pro Quelle und fragt kurz vor der nächsten Erneuerung alle paar Sekunden nach, dazwischen kaum.
   Bis zu drei Abfragen laufen parallel, die Seiten werden komprimiert geladen (4,5× weniger Daten).
+- **Scannt durchgehend.** Deine Suchen (gespeicherte Quellen und deine letzten 12 Suchen) werden
+  laufend erneut geprüft, jede in ihrem Vinted-Takt. In den Pausen dazwischen scannt das Radar
+  **passende Suchen als Lückenfüller**, die andere Inserate finden als deine eigenen:
+  - *andere Sprache*: „Ralph Lauren pullover“ → „Ralph Lauren pull“, „… maglione“, „… sweater“
+    (vinted.de zeigt Inserate aus ganz Europa; die häufigsten Wörter werden zuerst genommen),
+  - *ähnliche Marke*: zu „Carhartt jacke“ z. B. „Dickies jacke“, „Stüssy jacke“ (nur bei allgemeinen
+    Begriffen, nicht bei Modellnamen wie „dunk“),
+  - *breiter*: „Carhartt jacke“ → alle neuen Carhartt-Inserate,
+  - *dein Geschmack*: Marken, die du anklickst, merkst oder die Vinted dir empfiehlt.
+
+  Jede passende Suche bekommt eine Quote „gute Inserate pro Abruf“ (Deal, schnell verkauft, von dir
+  angeklickt oder gemerkt; gezählt wird nur, wer ein Inserat zuerst gefunden hat). Ergiebige werden
+  öfter gescannt, schwache seltener, neue bekommen erst einmal eine Chance. Unter **„Scannt
+  laufend … · Details“** siehst du alle Suchen mit ihrem Ertrag, kannst eine passende Suche mit
+  📌 als eigene übernehmen oder mit ✕ abwählen und das Tempo einstellen (sparsam 20, normal 40,
+  schnell 70 Anfragen pro Minute). Deine eigenen Suchen haben immer Vorrang, beim Abfragen und
+  im Feed: Was nur ein Lückenfüller gefunden hat, rutscht etwas nach unten, außer es passt zu dir.
+  Auch beim Abgleich zählen Übersetzungen: Eine Suche „pullover“ nimmt „Pull Ralph Lauren“ mit.
 - **Live ohne Warten.** Die Seite fragt alle 3 Sekunden beim Programm nach. Neues erscheint von
   selbst (Karte mit „NEU“); bist du weiter unten, erscheint oben „▲ 3 neue Gelegenheiten“.
   **↻ Aktualisieren** (oder Taste **R**) sortiert sofort neu und schaut bei Vinted nach.
