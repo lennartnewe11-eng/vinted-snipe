@@ -150,6 +150,32 @@ class StoreAndFeedTest(unittest.TestCase):
         self.assertEqual(ids({"only_flame": True}), [61])
         self.assertEqual(eng.public_status()["flames_24h"], 1)
 
+    def test_flame_under_two_hours_is_pinned_on_top(self):
+        eng = FeedEngine(self.store)
+        spec = {"terms": ["dunk"]}
+        eng.update_config({"sources": [spec], "enabled": False})
+        key = expand_spec(spec)[0].key
+        now = time.time()
+        pool = [L(i, 80) for i in range(1, 10)] + [L(60, 20, favs=8)]
+        self.store.upsert_listings(pool, "de", key, from_new_feed=True, baseline=True, now=now - 600)
+        self.store.upsert_listings([L(70, 78)], "de", key, from_new_feed=True, baseline=True, now=now - 300)
+        self.store.upsert_listings([L(71, 75)], "de", key, from_new_feed=True, baseline=True, now=now - 5400)
+        self.store.upsert_listings([L(72, 50)], "de", key, from_new_feed=True, baseline=True, now=now - 4 * 3600)
+        for i in (70, 71, 72):
+            self.store.update_details(i, hot=1)
+        eng.refresh_references()
+        for sort in ("score", "discount", "price", "likes", "newest"):
+            items = eng.feed({"max_age_h": 24}, sort=sort)["items"]
+            order = [d["id"] for d in items]
+            # Flamme + unter 2 Std.: 70 (5 Min.) vor 71 (90 Min.), immer ganz oben
+            self.assertEqual(order[:2], [70, 71], sort)
+            self.assertFalse(items[2]["top"])          # 72 hat Flamme, ist aber 4 Std. alt
+        # bei gleichem Preis steht das neuere Inserat weiter oben
+        a, b = enrich([dict(self.store.get_listings([1])[1], first_seen=now - 600),
+                       dict(self.store.get_listings([2])[2], first_seen=now - 3 * 86400)],
+                      Profile(), self.store.id_clock(), now)
+        self.assertGreater(a["score"], b["score"])
+
 
 if __name__ == "__main__":
     unittest.main()

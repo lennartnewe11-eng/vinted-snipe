@@ -138,6 +138,11 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
 .card .why .me { color: var(--series-1); }
 .scorebar { height: 3px; background: var(--surface-2); }
 .scorebar i { display: block; height: 100%; background: var(--series-1); }
+.group-head { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 6px 0 -2px; font-weight: 600; font-size: 15px; }
+.group-head .hint { font-weight: 400; font-size: 13px; }
+.group-head.top { color: var(--status-negative, #d03b3b); }
+.group-head.rest { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border, rgba(0,0,0,.12)); }
+.card.top { box-shadow: 0 0 0 2px rgba(224, 90, 40, .55); }
 .empty { padding: 40px; text-align: center; color: var(--text-secondary); }
 .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.5); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -244,6 +249,7 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
         <label class="field">Größen <input type="text" name="sizes" placeholder="z. B. 42, 42,5" style="width:140px"></label>
         <label class="field grow">Wörter ausschließen <input type="text" name="exclude" placeholder="z. B. kinder, defekt, karton"></label>
         <label class="field">Name (optional) <input type="text" name="name" placeholder="z. B. Sneaker-Jagd" style="width:150px"></label>
+        <label class="check" style="align-self:flex-end" title="Zeigt in den Ergebnissen nur Inserate, die Vinted mit der Flamme markiert"><input type="checkbox" id="searchOnlyFlame"> 🔥 Nur Inserate mit Flamme</label>
       </div>
       <p class="hint" style="margin:12px 0 0">Marken und Begriffe werden kombiniert (2 Marken × 2 Begriffe = 4 Abfragen). Kategorien gelten für alle. Ohne Begriffe und Marken werden einfach die neuesten Inserate der Kategorie geladen.</p>
       <div class="row" style="margin-top:14px">
@@ -280,6 +286,9 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
           <span class="range2">mind. <select name="min_discount" title="Mindestens so viel unter dem Median"><option value="" selected>egal</option><option value="0">0 %</option><option value="10">10 %</option><option value="15">15 %</option><option value="20">20 %</option><option value="25">25 %</option><option value="30">30 %</option><option value="40">40 %</option><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option></select>
           bis höchstens <select name="max_discount" title="Höchstens so viel unter dem Median – blendet extrem billige (oft Fakes/Platzhalter) aus"><option value="">egal</option><option value="20">20 %</option><option value="30">30 %</option><option value="40">40 %</option><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option><option value="80">80 %</option><option value="90">90 %</option></select></span>
         </div>
+        <label class="field">Online seit höchstens
+          <select name="max_age_h"><option value="">egal</option><option value="2">2 Std.</option><option value="6">6 Std.</option><option value="24">24 Std.</option><option value="72">3 Tagen</option><option value="168">7 Tagen</option><option value="720">30 Tagen</option></select>
+        </label>
         <label class="field">Max. Preis <input type="number" name="max_price" min="0" placeholder="–"></label>
         <label class="field">Sortierung
           <select name="sort"><option value="score">Empfohlen</option><option value="discount">Größter Preisvorteil</option><option value="newest">Neueste</option><option value="likes">Likes pro Stunde</option><option value="price">Preis</option></select>
@@ -454,6 +463,19 @@ $$('.tags').forEach(box => {
 // ---------------- Karten ----------------
 let seenIds = new Set(JSON.parse(localStorage.getItem('vs-seen') || '[]'));
 const freshIds = new Set();
+// Ganz oben: Inserate mit Vinted-Flamme, die unter 2 Std. online sind; darunter der Rest
+function groupedHtml(items, emptyHtml) {
+  if (!items.length) return emptyHtml;
+  const top = items.filter(i => i.top), rest = items.filter(i => !i.top);
+  const st = window.lastStatus || {};
+  const noFlameHint = st.logged_in ? 'Die Flamme bekommen nur wenige, sehr gefragte Inserate.'
+    : 'Ohne Vinted-Login liefert Vinted die Flamme meist nicht mit (Cookie unter <b>Profil &amp; Quellen</b>).';
+  let out = top.length
+    ? `<div class="group-head top">🔥 Gefragt &amp; unter 2 Std. online <span class="hint">${top.length} ${top.length === 1 ? 'Inserat' : 'Inserate'} · neueste zuerst</span></div>` + top.map(cardHtml).join('')
+    : `<div class="group-head top">🔥 Gefragt &amp; unter 2 Std. online <span class="hint">Gerade keins. ${noFlameHint}</span></div>`;
+  if (rest.length) out += `<div class="group-head rest">Weitere Inserate <span class="hint">${rest.length}</span></div>` + rest.map(cardHtml).join('');
+  return out;
+}
 function cardHtml(it) {
   const cur = it.currency || 'EUR';
   const d = it.discount_pct;
@@ -466,7 +488,7 @@ function cardHtml(it) {
   const me = it.personal_reasons || [];
   const isNew = freshIds.has(it.id);
   const lph = it.likes_per_hour || 0;
-  return `<div class="card${isNew ? ' fresh' : ''}" data-id="${it.id}">
+  return `<div class="card${isNew ? ' fresh' : ''}${it.top ? ' top' : ''}" data-id="${it.id}">
     <div class="actions">
       <button type="button" data-act="${it.saved ? 'unsave' : 'save'}" class="${it.saved ? 'on' : ''}" title="${it.saved ? 'Nicht mehr merken' : 'Merken – zeigt dem Feed, was dir gefällt'}">${it.saved ? '♥' : '♡'}</button>
       <button type="button" data-act="hide" title="Nicht interessiert – ähnliche Inserate werden seltener gezeigt">✕</button>
@@ -569,7 +591,7 @@ async function loadFeed() {
       grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Bisher hat Vinted bei keinem beobachteten Inserat die Flamme mitgeliefert.${st.logged_in ? ' Warte ein paar Runden ab – die Flamme bekommen nur wenige, sehr gefragte Inserate.' : ' Ohne Login zeigt Vinted sie in der Regel nicht an. Trage unter <b>Profil &amp; Quellen</b> dein Vinted-Cookie ein, oder nutze stattdessen „Nur gefragte“ (schnell viele Likes).'}</div>`;
     } else if (!items.length) {
       grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${st.last_cycle ? 'Gerade keine Treffer mit diesen Filtern. Senke den Mindestabstand zum Median, erhöhe den Höchstabstand oder erweitere den Zeitraum.' : 'Die erste Runde läuft. Die ersten Inserate erscheinen in wenigen Sekunden.'}</div>`;
-    } else grid.innerHTML = items.map(cardHtml).join('');
+    } else grid.innerHTML = groupedHtml(items, '');
   } catch (e) { showError(e); }
   feedBusy = false;
 }
@@ -581,6 +603,7 @@ bindCards($('#feedGrid'), loadFeed);
 
 // ---------------- Status ----------------
 function renderStatus(st) {
+  window.lastStatus = st;
   const el = $('#statusText');
   let cls = st.enabled ? 'on' : '', txt;
   if (st.running) { cls = 'busy'; txt = st.phase + ' …'; }
@@ -664,7 +687,7 @@ $('#saveSourceBtn').onclick = async () => {
 function renderSearch() {
   if (!searchData) return;
   const d = searchData, s = d.stats, cur = d.currency;
-  $('#statsPanel').hidden = false; searchFilters.hidden = false;
+  $('#statsPanel').hidden = false; searchFilters.hidden = false; searchFilters.only_flame.checked = $('#searchOnlyFlame').checked;
   const cov = d.population ? Math.min(100, 100 * d.loaded / d.population) : 100;
   const covTxt = cov >= 99.5 ? '100 %' : cov >= 10 ? Math.round(cov) + ' %' : cov.toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' %';
   const popTxt = (d.population_exact ? '' : 'mind. ') + fmtShort(d.population);
@@ -695,21 +718,33 @@ function renderSearchResults() {
   if (!searchData) return;
   const v = formValues(searchFilters); syncRangeLabels(searchFilters);
   const sizes = new Set(currentSpec().sizes.map(s => s.toLowerCase()));
-  const sorters = { score: (a, b) => b.score - a.score, discount: (a, b) => (b.discount_pct ?? -999) - (a.discount_pct ?? -999),
+  const base = { score: (a, b) => b.score - a.score, discount: (a, b) => (b.discount_pct ?? -999) - (a.discount_pct ?? -999),
     newest: (a, b) => a.age_min - b.age_min, likes: (a, b) => b.likes_per_hour - a.likes_per_hour, price: (a, b) => a.price - b.price };
+  const sortFn = (a, b) => (b.top - a.top) || (a.top && b.top ? a.age_min - b.age_min : base[v.sort](a, b));
   const items = searchData.items.filter(i =>
     (v.min_discount === '' || (i.discount_pct != null && i.discount_pct >= +v.min_discount)) &&
     (v.max_discount === '' || (i.discount_pct != null && i.discount_pct <= +v.max_discount)) &&
     (!v.only_flame || i.vinted_flame) && (!v.only_hot || i.is_hot) &&
+    (v.max_age_h === '' || i.age_min <= +v.max_age_h * 60) &&
     (v.max_price === '' || i.price <= +v.max_price) &&
     (!v.hide_suspicious || !i.suspicious) &&
     (!sizes.size || sizes.has(String(i.size || '').toLowerCase().replace(',', '.')))
-  ).sort(sorters[v.sort]);
+  ).sort(sortFn);
   const more = searchData.items_total > searchData.items.length ? ` (die besten ${fmtShort(searchData.items.length)} von ${fmtShort(searchData.items_total)} geladenen)` : '';
   $('#searchTitle').textContent = `${fmtShort(items.length)} Inserate${more} · ${searchData.label}`;
-  $('#searchGrid').innerHTML = items.slice(0, 400).map(cardHtml).join('') || '<div class="empty" style="grid-column:1/-1">Keine Treffer mit diesen Filtern.</div>';
+  const emptyTxt = v.only_flame
+    ? `Kein Inserat mit Flamme gefunden. ${(window.lastStatus || {}).logged_in ? 'Die Flamme bekommen nur wenige, sehr gefragte Inserate.' : 'Ohne Vinted-Login liefert Vinted die Flamme meist nicht mit. Trage unter <b>Profil &amp; Quellen</b> dein Vinted-Cookie ein.'}`
+    : 'Keine Treffer mit diesen Filtern.';
+  $('#searchGrid').innerHTML = groupedHtml(items.slice(0, 400), `<div class="empty" style="grid-column:1/-1">${emptyTxt}</div>`);
 }
-searchFilters.addEventListener('input', renderSearchResults);
+searchFilters.addEventListener('input', e => {
+  if (e.target.name === 'only_flame') $('#searchOnlyFlame').checked = e.target.checked;
+  renderSearchResults();
+});
+$('#searchOnlyFlame').addEventListener('change', e => {
+  searchFilters.only_flame.checked = e.target.checked;
+  renderSearchResults();
+});
 bindCards($('#searchGrid'), () => {});
 
 function renderChart(bins, ref, cur) {

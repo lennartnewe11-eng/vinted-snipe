@@ -32,11 +32,16 @@ Hintergrund alle 2 Minuten auf neue Inserate. Die Daten liegen in `~/.vinted-sni
      Vergleichsinserate und wie viele es sind.
    - **Nachfrage**: Likes pro Stunde seit dem Upload, Vinted-Flamme, Angebots-Hinweis.
    - **Passt zu dir**: Marken, Begriffe, Größen und Preisbereich aus deinen Aktionen.
-   - **Frische**: je neuer, desto besser.
+   - **Frische**: je neuer, desto besser (zählt fast so stark wie der Preisvorteil).
+
+   Ganz oben steht immer ein eigener Block **„🔥 Gefragt & unter 2 Std. online“**: Inserate mit
+   Vinted-Flamme, die seit weniger als 2 Stunden online sind, die neuesten zuerst. Das gilt im
+   Feed und bei den Suchergebnissen, egal welche Sortierung gewählt ist.
 4. **♡ Merken / ✕ Ausblenden / Anklicken** – jede Aktion verbessert den Feed. Was der Feed
    gelernt hat, siehst du unter „Profil & Quellen“ (und kannst es zurücksetzen).
 
-Filter im Feed: Abstand zum Median ähnlicher Inserate (mindestens und höchstens, z. B.
+Bei der Suche gibt es das Häkchen „🔥 Nur Inserate mit Flamme“ und bei den Ergebnissen den Filter
+„Online seit höchstens“. Filter im Feed: Abstand zum Median ähnlicher Inserate (mindestens und höchstens, z. B.
 30–70 % darunter), „🔥 Nur mit Vinted-Flamme“, Upload-Zeitraum (1 Std. bis 3 Tage), Mindest-Likes,
 Höchstpreis, Größen, „nur gefragte“, verdächtig billige, gepushte, gewerbliche oder beworbene
 Inserate ausblenden. Optional gibt es eine Browser-Benachrichtigung bei neuen Deals.

@@ -187,6 +187,9 @@ def estimate_upload(l: dict, clock: tuple[float, int, float] | None, now: float)
     return l["first_seen"], note
 
 
+TOP_MAX_AGE_MIN = 120      # "gefragt & frisch": Flamme und höchstens 2 Std. online
+
+
 def enrich(rows: list[dict], profile: Profile, clock, now: float | None = None) -> list[dict]:
     now = now or time.time()
     out = []
@@ -228,9 +231,13 @@ def enrich(rows: list[dict], profile: Profile, clock, now: float | None = None) 
             deal *= 0.5      # oft Platzhalterpreis, Fake oder Defekt
         if (l.get("ref_n") or 0) < 4:
             deal *= 0.6      # unsicherer Vergleichspreis
-        fresh = math.exp(-age_min / 360)
-        d["score"] = round(100 * (0.42 * deal + 0.30 * min(1, d["demand"]) + 0.16 * (p + 1) / 2
-                                  + 0.12 * fresh), 1)
+        # Frische: in den ersten Stunden stark, danach langsam auslaufend (1 Tag alt zählt noch etwas)
+        fresh = 0.7 * math.exp(-age_min / 180) + 0.3 * math.exp(-age_min / 1440)
+        d["fresh"] = round(fresh, 3)
+        d["score"] = round(100 * (0.34 * deal + 0.24 * min(1, d["demand"]) + 0.12 * (p + 1) / 2
+                                  + 0.30 * fresh), 1)
+        # ganz oben: Vinted-Flamme und seit weniger als 2 Stunden online
+        d["top"] = d["vinted_flame"] and age_min < TOP_MAX_AGE_MIN
         reasons_all = []
         if d["discount_pct"] is not None and disc > 0:
             src = {"aehnlich_zustand": "ähnlichen Inseraten im selben Zustand",
@@ -284,6 +291,8 @@ def apply_filters(items: list[dict], f: dict) -> list[dict]:
             continue
         if f.get("only_flame") and not d["vinted_flame"]:
             continue
+        if f.get("only_top") and not d.get("top"):
+            continue
         if f.get("hide_business") and d.get("business"):
             continue
         if f.get("hide_promoted") and d.get("promoted"):
@@ -302,13 +311,17 @@ def apply_filters(items: list[dict], f: dict) -> list[dict]:
     return out
 
 
-SORTS = {
+_BASE_SORTS = {
     "score": lambda d: -d["score"],
     "newest": lambda d: d["age_min"],
     "discount": lambda d: -(d["discount_pct"] or -999),
     "likes": lambda d: -d["likes_per_hour"],
     "price": lambda d: d["price"],
 }
+# Bei jeder Sortierung stehen Inserate mit Flamme, die unter 2 Std. online sind, ganz oben
+# (untereinander die neuesten zuerst); danach folgt der Rest in der gewählten Sortierung.
+SORTS = {k: (lambda f: lambda d: (0, d["age_min"], 0) if d.get("top") else (1, 0, f(d)))(f)
+         for k, f in _BASE_SORTS.items()}
 
 
 # ---------------------------------------------------------------------------
