@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .analysis import normalize, parse_size_list, price_stats
 from .words import term_in
 from .exhaustive import crawl, crawl_newest, weighted_histogram, weighted_stats
-from .pricing import _brand_key, compute_references
+from .pricing import PriceIndex, _brand_key, compute_references, source_medians
 from .profile import Profile, build_profile
 from .scraper import CONDITIONS, DOMAINS, PER_PAGE, SearchQuery, VintedClient, VintedError
 from .store import Store
@@ -399,6 +399,7 @@ class FeedEngine:
         self.status = {"running": False, "last_cycle": None, "last_duration": None, "last_error": None,
                        "last_new": 0, "next_run": None, "sources": [], "phase": "wartet"}
         self._profile_cache: tuple[float, Profile] | None = None
+        self._index_lock = threading.Lock()
 
     # ---------- Konfiguration ----------
     @property
@@ -416,7 +417,8 @@ class FeedEngine:
         cfg["scan_rate"] = max(10, min(120, int(cfg.get("scan_rate") or 40)))
         cfg["sources"] = [clean_spec(s) for s in cfg["sources"]]
         self.store.set_setting("feed_config", cfg)
-        self.client.cookie = (cfg.get("cookie") or "").strip()
+        if (cfg.get("cookie") or "").strip() != self.client.cookie:
+            self.client.set_cookie(cfg.get("cookie") or "")     # neues Cookie: Login wieder versuchen
         self._wake.set()
         return cfg
 
@@ -592,14 +594,38 @@ class FeedEngine:
                 category_path=" › ".join(det.category_path) or None,
                 hot=1 if (l["hot"] or det.demand_text) else 0)
 
+    INDEX_DAYS = 7            # Vergleichsinserate der letzten 7 Tage …
+    INDEX_MAX = 25000         # … höchstens die neuesten 25.000
+    REF_BATCH = 400           # Vergleichspreise pro Durchgang (neueste zuerst)
+
+    def price_index(self, now: float | None = None):
+        """Preis-Index, zwischengespeichert. Neu gebaut, wenn er alt ist oder viel Neues dazukam."""
+        now = now or time.time()
+        with self._index_lock:
+            cached = getattr(self, "_index_cache", None)
+            if cached:
+                built, size, index, fallback = cached
+                fresh = self.store.count_new_since(built)
+                if now - built < 600 and fresh < max(20, 0.1 * size):
+                    return index, fallback
+            pool = self.store.index_pool(now - self.INDEX_DAYS * 86400, self.INDEX_MAX)
+            index, fallback = PriceIndex(pool), source_medians(pool)
+            self._index_cache = (now, len(pool), index, fallback)
+            return index, fallback
+
     def refresh_references(self, extra_targets: list[dict] | None = None) -> None:
+        """Vergleichspreise nur für Inserate berechnen, die gerade aktiv sind und noch keinen
+        (oder einen über 30 Min. alten) haben. Früher wurden bei jedem Durchgang alle neu berechnet –
+        bei Zehntausenden Inseraten dauerte das Minuten und legte alles lahm."""
         now = time.time()
-        pool = self.store.listings_since(now - 14 * 86400)
-        targets = [l for l in pool if now - l["last_seen"] < 3 * 3600 or now - l["first_seen"] < 48 * 3600]
+        targets = self.store.ref_targets(now - 3 * 3600, now - 1800, self.REF_BATCH)
         if extra_targets:
-            targets += extra_targets
-        if targets:
-            self.store.update_refs(compute_references(pool, targets))
+            ids = {t["id"] for t in targets}
+            targets += [t for t in extra_targets if t["id"] not in ids]
+        if not targets:
+            return
+        index, fallback = self.price_index(now)
+        self.store.update_refs({t["id"]: index.reference(t, fallback) for t in targets})
 
     # ---------- Feed abfragen ----------
     def saved_specs(self, prof) -> list[dict]:
@@ -698,6 +724,7 @@ class FeedEngine:
         return {**self.status, "enabled": cfg["enabled"], "interval": cfg["interval"],
                 "active_sources": [{"key": s.key, "label": s.label, "origin": s.origin} for s in srcs],
                 "tracked_total": self.store.count_listings(), "logged_in": bool(cfg.get("cookie")),
+                "login_problem": self.client.cookie_error if cfg.get("cookie") and not self.client.login_active() else None,
                 "flames_24h": self.store.count_flames(time.time() - 86400),
                 "requests": self.client.requests}
 

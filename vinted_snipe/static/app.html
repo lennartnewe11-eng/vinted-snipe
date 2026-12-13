@@ -424,9 +424,11 @@ async function pulse() {
   try {
     const p = await api('/api/v2/pulse');
     const dot = p.last_error ? 'err' : p.running ? 'busy' : p.enabled ? 'on' : '';
-    const txt = !p.enabled ? 'pausiert' : p.running ? 'lädt …' : p.next_in > 0 ? `nächste Vinted-Erneuerung in ${p.next_in} s` : 'wartet auf Vinted';
+    const errTxt = p.last_error ? ` · <span title="${esc(p.last_error)}" style="color:#dc3c3d">Fehler: ${esc(p.last_error.length > 60 ? p.last_error.slice(0, 60) + ' …' : p.last_error)}</span>` : '';
+    const txt = p.paused_for ? `Vinted bremst – Pause noch ${p.paused_for} s` : !p.enabled ? 'pausiert' : p.running ? 'lädt …' : p.next_in > 0 ? `nächste Vinted-Erneuerung in ${p.next_in} s` : 'wartet auf Vinted';
     $('#scanLine').innerHTML = `Scannt laufend <b>${p.own}</b> ${p.own === 1 ? 'deiner Suchen' : 'deiner Suchen'}${p.fillers ? ` und <b>${p.fillers}</b> passende` : ''} · ${p.rate} Anfragen/Min. · <u>Details</u>`;
-    $('#liveText').innerHTML = `<span class="dot ${dot}"></span>${txt}${p.new_last_10min ? ` · ${p.new_last_10min} neu in 10 Min.` : ''}${p.logged_in ? '' : ' · <a href="/klassisch#profile" title="Mit Login: Flamme und Vinteds persönliche Empfehlungen">nicht eingeloggt</a>'}`;
+    $('#liveText').innerHTML = `<span class="dot ${dot}"></span>${txt}${p.new_last_10min ? ` · ${p.new_last_10min} neu in 10 Min.` : ''}${errTxt}${!p.logged_in ? ' · <a href="/klassisch#profile" title="Mit Login: Flamme und Vinteds persönliche Empfehlungen">nicht eingeloggt</a>'
+      : p.login_problem ? ` · <a href="/klassisch#profile" style="color:#dc3c3d" title="${esc(p.login_problem)}. Das Radar scannt ohne Login weiter. Neues Cookie unter Quellen &amp; Profil eintragen.">Login abgelaufen</a>` : ' · eingeloggt'}`;
     if (p.version !== lastVersion && !loading) {
       if (window.scrollY < 200) await load({ quiet: true });
       else {

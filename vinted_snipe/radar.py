@@ -119,8 +119,37 @@ class RadarEngine(FeedEngine):
         self._req_hist: list[tuple[float, int]] = []    # (Zeit, Anfragen gesamt) für das Tempo
         self.source_stats: dict[str, dict] = {}         # je Quelle: neu/gut in 24 Std.
         self.own_polls: dict[str, list[float]] = {}
+        self.searching = 0
+        self.backoff = 0.0
+        self.pause_until = 0.0
+        self.client.on_cookie_change = self._save_cookie
+        self._cookie_saved = 0.0
         self.status.update(phase="startet", radar=True)
+        self.cycle_no = 0
+        store.prune()                                   # alte Inserate weg, bevor es losgeht
         self._load_rates()
+
+    # ---------- Fehler: anzeigen, aber nach ein paar Minuten ohne neuen Fehler vergessen ----------
+    def _err(self, e) -> None:
+        self.status["last_error"] = str(e)
+        self.status["last_error_ts"] = time.time()
+
+    def _save_cookie(self, cookie: str) -> None:
+        """Von Vinted erneuertes Login merken (höchstens alle 5 Min. speichern)."""
+        if time.time() - self._cookie_saved < 300:
+            return
+        self._cookie_saved = time.time()
+        cfg = {**self.config, "cookie": cookie}
+        self.store.set_setting("feed_config", cfg)
+
+    def current_error(self) -> str | None:
+        ts = self.status.get("last_error_ts") or 0
+        return self.status.get("last_error") if time.time() - ts < 180 else None
+
+    def public_status(self) -> dict:
+        st = super().public_status()
+        st["last_error"] = self.current_error()
+        return st
 
     # ---------- Hauptschleife ----------
     def _loop(self):
@@ -128,7 +157,7 @@ class RadarEngine(FeedEngine):
             try:
                 self._tick()
             except Exception as e:      # Radar soll weiterlaufen
-                self.status["last_error"] = str(e)
+                self._err(e)
                 traceback.print_exc()
             self._wake.wait(self.TICK)
             self._wake.clear()
@@ -143,14 +172,17 @@ class RadarEngine(FeedEngine):
             try:
                 fn(*args)
             except VintedError as e:
-                self.status["last_error"] = str(e)
-                if "abgelehnt" in str(e):
-                    # Vinted bremst: allen Quellen eine Pause gönnen
-                    for c in self.clocks.values():
-                        c.last_poll = time.time() + 60
+                self._err(e)
+                if "abgelehnt" in str(e) or getattr(e, "code", 0) in (403, 429):
+                    # Vinted bremst: komplett pausieren, bei Wiederholung länger (1, 2, 4 … 10 Min.)
+                    self.backoff = min(600.0, max(60.0, self.backoff * 2))
+                    self.pause_until = time.time() + self.backoff
             except Exception as e:
-                self.status["last_error"] = str(e)
+                self._err(e)
                 traceback.print_exc()
+            else:
+                if key != "maint":
+                    self.backoff = max(0.0, self.backoff / 2) if self.backoff > 60 else 0.0
             finally:
                 with self._inflight_lock:
                     self.inflight.discard(key)
@@ -172,6 +204,10 @@ class RadarEngine(FeedEngine):
         if not cfg["enabled"]:
             self.status["phase"] = "pausiert"
             return
+        if now < self.pause_until:
+            self.status["phase"] = f"Vinted bremst – Pause noch {round(self.pause_until - now)} s"
+            self.status["next_run"] = self.pause_until
+            return
         budget = cfg.get("scan_rate", 40)
         rate = self.rate_per_min(now)
         self.status["rate"] = round(rate)
@@ -184,15 +220,15 @@ class RadarEngine(FeedEngine):
                 due.append((clock.last_poll, sq))
         due.sort(key=lambda x: x[0])
         for _, sq in due:
-            if rate >= budget and not self.clocks[sq.key].force:
+            if rate >= budget:
                 break
             if self._submit(sq.key, self.poll_own, sq):
                 rate += 1
-        if cfg.get("cookie") and cfg.get("picks", True) and now - self._last_picks > 110 and rate < budget:
+        if self.client.login_active() and cfg.get("picks", True) and now - self._last_picks > 110 and rate < budget:
             if self._submit(PICKS_KEY, self.poll_picks):
                 self._last_picks = now
         # 2. Lückenfüller: passende Suchen, solange Tempo übrig ist
-        if cfg.get("explore", True):
+        if cfg.get("explore", True) and not self.searching:
             if now - self._last_cands > 300 or not self.explorer.fillers:
                 self.refresh_fillers()
             while rate < budget * 0.85 and len(self.inflight) < 2:
@@ -211,6 +247,14 @@ class RadarEngine(FeedEngine):
         cfg = super().update_config(changes)
         self._last_cands = 0.0          # Quellen geändert: Lückenfüller neu ableiten
         return cfg
+
+    def search(self, *args, **kwargs):
+        """Eine Suche im Tab "Suche" hat Vorrang: solange sie läuft, pausieren die Lückenfüller."""
+        self.searching += 1
+        try:
+            return super().search(*args, **kwargs)
+        finally:
+            self.searching -= 1
 
     def refresh_fillers(self) -> None:
         now = time.time()
@@ -249,7 +293,7 @@ class RadarEngine(FeedEngine):
             try:
                 self.poll_own(sq)
             except VintedError as e:
-                self.status["last_error"] = str(e)
+                self._err(e)
         self.maintenance(item_checks=False)
         return self.status
 
@@ -328,11 +372,12 @@ class RadarEngine(FeedEngine):
                 try:
                     self._detail_checks()
                 except VintedError as e:
-                    self.status["last_error"] = str(e)
+                    self._err(e)
         self._load_rates()
-        self._source_credit()
+        if self.cycle_no % 10 == 0:          # Ertrag je Quelle: alle 5 Min. reicht
+            self._source_credit()
         self.cycle_no += 1
-        if self.cycle_no % 120 == 1:
+        if self.cycle_no % 120 == 119:
             self.store.prune()
 
     def _source_credit(self) -> None:
@@ -419,11 +464,20 @@ class RadarEngine(FeedEngine):
             return
         known = self.store.observed_ids([r["id"] for r in rows])
         rows = [r for r in rows if r["id"] not in known]
+        cands = []
         for d in enrich(rows, Profile(), self.store.id_clock(), now):
             if d["age_min"] > 30:
                 continue
             x = self._features(d)
-            self.store.add_observation(d["id"], x, self.model.predict(x), d["age_min"], now)
+            cands.append((self.model.predict(x), d, x))
+        # Nur so viele, wie später auch geprüft werden können: die vielversprechendsten und
+        # eine Zufallsauswahl (sonst lernt das Modell nur von Spitzenkandidaten)
+        cands.sort(key=lambda c: -c[0])
+        keep = cands[:15]
+        rest = cands[15:]
+        keep += random.sample(rest, min(15, len(rest)))
+        for p, d, x in keep:
+            self.store.add_observation(d["id"], x, p, d["age_min"], now)
 
     def _learn(self, obs: dict, label: int):
         self.store.label_observation(obs["listing_id"], label)
@@ -505,8 +559,11 @@ class RadarEngine(FeedEngine):
         labels.update({k: f"passend: {f.sq.label}" for k, f in self.explorer.fillers.items()})
         keys = set(labels) | {PICKS_KEY}
         own = set(active)
-        rows = [l for l in self.store.listings_since(now - (max_age_h + 1) * 3600)
-                if not l["gone"] and set(json.loads(l["sources"] or "[]")) & keys]
+        # nur frisch aufgetauchte (oder gerade verkaufte) – nicht alles, was zuletzt noch in einer Liste stand
+        since = now - (max_age_h + 1) * 3600
+        rows = [l for l in self.store.listings_since(since)
+                if not l["gone"] and (l["first_seen"] >= since or (l.get("gone_at") or 0) >= now - 2700)
+                and set(json.loads(l["sources"] or "[]")) & keys]
         hidden, saved, clicked = self.hidden_ids(), self.saved_ids(), self.clicked_ids()
         rows = [l for l in rows if l["id"] not in hidden]
         prof = self.profile()
@@ -585,6 +642,9 @@ class RadarEngine(FeedEngine):
                 "next_in": max(0, round((nxt or now) - now)), "last_cycle": self.status.get("last_cycle"),
                 "new_last_10min": sum(n for t, n in self.new_log if now - t < 600),
                 "picks": self.picks_count, "logged_in": bool(self.config.get("cookie")),
-                "enabled": self.config["enabled"], "last_error": self.status.get("last_error"),
+                "login_problem": (self.client.cookie_error if self.config.get("cookie")
+                                  and not self.client.login_active() else None),
+                "enabled": self.config["enabled"], "last_error": self.current_error(),
                 "rate": self.status.get("rate", 0), "own": len(self.active_sources()[:30]),
+                "paused_for": max(0, round(self.pause_until - now)),
                 "fillers": len(self.explorer.fillers) if self.config.get("explore", True) else 0}

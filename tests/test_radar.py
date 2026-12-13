@@ -44,6 +44,9 @@ class FakeClient:
     def fetch_homepage(self, domain):
         return list(self.picks)
 
+    def login_active(self):
+        return bool(self.cookie)
+
 
 class ClockTest(unittest.TestCase):
     def test_learns_period_and_polls_densely_near_refresh(self):
@@ -304,3 +307,98 @@ class ScanTest(unittest.TestCase):
         eng.block_filler(key)
         eng.refresh_fillers()
         self.assertNotIn(key, eng.explorer.fillers)
+
+
+class LoginFallbackTest(unittest.TestCase):
+    """Abgelaufenes Vinted-Cookie: ohne Login weiterscannen statt bei jeder Anfrage zu scheitern."""
+
+    def client(self, responses):
+        from vinted_snipe import scraper
+        c = scraper.VintedClient(delay=0, cookie="session=alt; access_token_web=abc")
+        calls = []
+
+        def fake_fetch(url, login=None):
+            login = c.login_active() if login is None else login
+            calls.append(login)
+            r = responses(url, login)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        c._fetch = fake_fetch
+        c._warmed = {"de"}
+        return c, calls
+
+    def test_rejected_login_falls_back_and_remembers(self):
+        from vinted_snipe.scraper import HTTPStatusError, SearchQuery
+        ok = "<html>ok</html>"
+        c, calls = self.client(lambda url, login: HTTPStatusError("abgelehnt", 403) if login else ok)
+        self.assertEqual(c._get("https://www.vinted.de/catalog"), ok)
+        self.assertEqual(calls, [True, False])
+        self.assertFalse(c.login_active())
+        self.assertIn("abgelaufen", c.cookie_error)
+        c._get("https://www.vinted.de/catalog")
+        self.assertEqual(calls[-1], False)                  # danach gleich ohne Login
+        c.set_cookie("session=neu")
+        self.assertTrue(c.login_active())                   # neues Cookie: wieder mit Login
+
+    def test_login_page_without_items_falls_back(self):
+        from vinted_snipe.scraper import SearchQuery
+        import vinted_snipe.scraper as sc
+        good = sc.parse_catalog_html
+        listing_html = "ITEMS"
+
+        def fake_parse(html, domain="de"):
+            if html != listing_html:
+                raise sc.VintedError("Keine Inserate im Seiteninhalt gefunden")
+            return [L(1, 10)], {}
+        sc.parse_catalog_html = fake_parse
+        try:
+            c, calls = self.client(lambda url, login: "<html>Anmelden</html>" if login else listing_html)
+            items, _ = c.fetch_page(SearchQuery(text="x"), 1)
+        finally:
+            sc.parse_catalog_html = good
+        self.assertEqual([l.id for l in items], [1])
+        self.assertFalse(c.login_active())
+
+    def test_refreshed_cookies_are_kept(self):
+        from vinted_snipe.scraper import VintedClient
+
+        class H:
+            def get_all(self, name):
+                return ["access_token_web=neu; Path=/; HttpOnly", "fremd=1; Path=/", "session=; Max-Age=0"]
+        c = VintedClient(cookie="session=alt; access_token_web=abc")
+        got = []
+        c.on_cookie_change = got.append
+        c._merge_set_cookie(H())
+        self.assertEqual(c.cookie, "session=alt; access_token_web=neu")
+        self.assertEqual(got, [c.cookie])
+
+
+class BackoffTest(unittest.TestCase):
+    def test_pauses_everything_when_vinted_throttles(self):
+        from vinted_snipe.scraper import HTTPStatusError
+        eng = RadarEngine(Store(":memory:"))
+        fake = FakeClient()
+        eng.client = fake
+        eng.brand_id = lambda name, domain: None
+        eng.update_config({"sources": [{"terms": ["hemd"]}], "auto_searches": False})
+        eng.pool.shutdown(wait=True)
+
+        class Inline:
+            def submit(self, fn):
+                fn()
+        eng.pool = Inline()
+
+        def throttled(q, page):
+            fake.requests += 1
+            raise HTTPStatusError("Vinted hat die Anfrage abgelehnt (HTTP 429).", 429)
+        fake.fetch_page = throttled
+        eng._tick()
+        self.assertGreaterEqual(eng.pause_until - time.time(), 50)
+        n = fake.requests
+        for c in eng.clocks.values():
+            c.force = True
+        eng._tick()
+        self.assertEqual(fake.requests, n)                  # in der Pause keine einzige Anfrage
+        self.assertIn("Pause", eng.status["phase"])
+        self.assertGreater(eng.pulse()["paused_for"], 0)

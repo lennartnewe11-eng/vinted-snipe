@@ -225,6 +225,15 @@ class _TransientError(Exception):
     """Vorübergehender Netzwerkfehler – wird automatisch wiederholt."""
 
 
+class HTTPStatusError(VintedError):
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
+
+
+COOKIE_RETRY = 1800      # nach einem gescheiterten Login 30 Min. ohne Login weiterarbeiten
+
+
 class VintedClient:
     """Hält Cookies pro Länderseite und lädt Katalogseiten."""
 
@@ -240,6 +249,12 @@ class VintedClient:
             ("Accept-Language", "de-DE,de;q=0.9,en;q=0.8"),
             ("Accept-Encoding", "gzip"),       # ~4,5x weniger Daten (3,7 MB -> 0,8 MB je Seite)
         ]
+        # Mit Login: eigener Opener ohne Cookie-Speicher, damit nur dein Cookie gesendet wird
+        self._login_opener = urllib.request.build_opener()
+        self._login_opener.addheaders = list(self._opener.addheaders)
+        self.cookie_failed_at = 0.0
+        self.cookie_error = ""
+        self.on_cookie_change = None      # Rückruf, wenn Vinted den Login erneuert (Set-Cookie)
         self._warmed: set[str] = set()
         self._last_request = 0.0
         self._space = threading.Lock()                 # Abstand zwischen zwei Anfragen
@@ -257,40 +272,115 @@ class VintedClient:
         if start > now:
             time.sleep(start - now)
 
-    def _get(self, url: str) -> str:
+    # ---------- Login (Cookie) ----------
+    def login_active(self) -> bool:
+        """Cookie eingetragen und nicht gerade als abgelaufen erkannt."""
+        return bool(self.cookie) and time.time() - self.cookie_failed_at > COOKIE_RETRY
+
+    def _login_failed(self, why: str) -> None:
+        self.cookie_failed_at = time.time()
+        self.cookie_error = why
+
+    def set_cookie(self, cookie: str) -> None:
+        self.cookie = (cookie or "").strip()
+        self.cookie_failed_at = 0.0
+        self.cookie_error = ""
+
+    def _merge_set_cookie(self, headers) -> None:
+        """Wie ein Browser: von Vinted erneuerte Login-Cookies übernehmen."""
+        try:
+            new = headers.get_all("Set-Cookie") or []
+        except AttributeError:
+            return
+        if not new or not self.cookie:
+            return
+        jar = {}
+        for part in self.cookie.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                jar[k.strip()] = v.strip()
+        changed = False
+        for line in new:
+            first, *attrs = line.split(";")
+            if "=" not in first:
+                continue
+            k, v = (x.strip() for x in first.split("=", 1))
+            if k not in jar:          # nur Cookies erneuern, die zu deinem Login gehören
+                continue
+            expired = not v or any(a.strip().lower() in ("max-age=0", "max-age=-1") for a in attrs)
+            if expired:
+                continue              # Löschen übernehmen wir nicht – lieber ohne Login weiter
+            if jar[k] != v:
+                jar[k] = v
+                changed = True
+        if changed:
+            self.cookie = "; ".join(f"{k}={v}" for k, v in jar.items())
+            if self.on_cookie_change:
+                self.on_cookie_change(self.cookie)
+
+    def _get(self, url: str, anon: bool = False) -> str:
+        login = self.login_active() and not anon
+        try:
+            return self._get_once(url, login)
+        except HTTPStatusError as e:
+            if login and e.code in (401, 403):
+                # Mit Login abgelehnt: ohne Login versuchen. Klappt das, ist das Cookie abgelaufen.
+                html = self._get_once(url, False)
+                self._login_failed(f"Vinted lehnt das Login ab (HTTP {e.code}) – Cookie vermutlich abgelaufen")
+                return html
+            raise
+
+    def _get_once(self, url: str, login: bool) -> str:
+        if not login:
+            self._warm_up_for(url)
         for attempt in range(RETRIES + 1):
             self._reserve_slot()
             with self._slots:
                 with self._lock:
                     self.requests += 1
                 try:
-                    return self._fetch(url)
+                    return self._fetch(url, login)
                 except _TransientError as e:
                     if attempt == RETRIES:
                         raise VintedError(str(e)) from e
             time.sleep(RETRY_WAIT[attempt])
         raise AssertionError("unreachable")
 
-    def _fetch(self, url: str) -> str:
+    def _warm_up_for(self, url: str) -> None:
+        host = urllib.parse.urlparse(url).netloc
+        for d, (h, _) in DOMAINS.items():
+            if h == host and d not in self._warmed and not url.rstrip("/").endswith(h):
+                self._warmed.add(d)
+                try:
+                    self._fetch(f"https://{h}/", False)      # setzt Sitzungs-Cookies
+                except (VintedError, _TransientError):
+                    self._warmed.discard(d)
+
+    def _fetch(self, url: str, login: bool | None = None) -> str:
+        if login is None:
+            login = self.login_active()
         req = urllib.request.Request(url)
-        if self.cookie:
+        if login:
             # Eigenes Vinted-Login: dann zeigt Vinted u. U. Flamme und Angebots-Hinweise
             req.add_header("Cookie", self.cookie)
+        opener = self._login_opener if login else self._opener
         try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
+            with opener.open(req, timeout=self.timeout) as resp:
                 body = resp.read()
                 headers = getattr(resp, "headers", None)
+                if login and headers is not None:
+                    self._merge_set_cookie(headers)
                 if headers is not None and (headers.get("Content-Encoding") or "").lower() == "gzip":
                     body = gzip.decompress(body)
                 self.bytes += len(body)
                 return body.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             if e.code in (403, 429):
-                raise VintedError(
+                raise HTTPStatusError(
                     f"Vinted hat die Anfrage abgelehnt (HTTP {e.code}). Kurz warten und "
-                    "weniger Seiten laden."
+                    "weniger Seiten laden.", e.code
                 ) from e
-            raise VintedError(f"HTTP {e.code} beim Laden von {url}") from e
+            raise HTTPStatusError(f"HTTP {e.code} beim Laden von {url}", e.code) from e
         except urllib.error.URLError as e:
             raise _TransientError(f"Vinted nicht erreichbar: {e.reason}") from e
         except (TimeoutError, ConnectionError, http.client.HTTPException, OSError) as e:
@@ -298,9 +388,9 @@ class VintedClient:
             raise _TransientError(f"Vinted antwortet nicht (Zeitüberschreitung oder Abbruch: {e})") from e
 
     def _warm_up(self, domain: str) -> None:
-        if domain in self._warmed or self.cookie:
+        if domain in self._warmed or self.login_active():
             return
-        self._get(f"https://{DOMAINS[domain][0]}/")  # setzt Session-Cookies
+        self._get(f"https://{DOMAINS[domain][0]}/", anon=True)  # setzt Session-Cookies
         self._warmed.add(domain)
 
     def search(self, query: SearchQuery, pages: int = 3) -> tuple[list[Listing], dict]:
@@ -327,7 +417,18 @@ class VintedClient:
 
     def fetch_page(self, query: SearchQuery, page: int = 1) -> tuple[list[Listing], dict]:
         self._warm_up(query.domain)
-        return parse_catalog_html(self._get(build_catalog_url(query, page)), query.domain)
+        url = build_catalog_url(query, page)
+        login = self.login_active()
+        html = self._get(url)
+        try:
+            return parse_catalog_html(html, query.domain)
+        except VintedError:
+            if not login:
+                raise
+            # Mit Login kam keine Trefferliste (z. B. Weiterleitung zur Anmeldung): ohne Login versuchen
+            res = parse_catalog_html(self._get(url, anon=True), query.domain)
+            self._login_failed("Mit deinem Login liefert Vinted keine Trefferliste mehr – Cookie vermutlich abgelaufen")
+            return res
 
     def fetch_homepage(self, domain: str = "de") -> list[Listing]:
         """Vinteds Empfehlungen von der Startseite (mit Login: deine persönlichen)."""

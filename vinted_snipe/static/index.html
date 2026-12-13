@@ -659,8 +659,8 @@ function renderStatus(st) {
     const next = st.next_run ? Math.max(0, Math.round(st.next_run - Date.now() / 1000)) : null;
     txt = `geprüft vor ${ago < 60 ? ago + ' s' : Math.round(ago / 60) + ' Min.'} · ${st.last_new} neu` + (next != null ? ` · nächste in ${next < 60 ? next + ' s' : Math.round(next / 60) + ' Min.'}` : '');
   } else txt = 'startet …';
-  if (st.last_error) { cls = 'err'; txt += ' · Fehler'; }
-  el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}${st.logged_in ? ' · eingeloggt' : ''}`;
+  if (st.last_error) { cls = 'err'; txt += ' · Fehler: ' + (st.last_error.length > 70 ? st.last_error.slice(0, 70) + ' …' : st.last_error); }
+  el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}${st.login_problem ? ' · <span style="color:#dc3c3d" title="Das Tool scannt ohne Login weiter. Neues Cookie unter Profil &amp; Quellen eintragen.">Login abgelaufen</span>' : st.logged_in ? ' · eingeloggt' : ''}`;
   el.title = st.last_error || '';
 }
 let lastCycle = null;

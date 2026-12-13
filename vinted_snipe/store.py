@@ -127,7 +127,8 @@ class Store:
 
     def _migrate(self) -> None:
         cols = {r[1] for r in self._db.execute("PRAGMA table_info(listings)")}
-        for name, typ in (("gone_at", "REAL"), ("sold_state", "TEXT"), ("pick", "INTEGER DEFAULT 0")):
+        for name, typ in (("gone_at", "REAL"), ("sold_state", "TEXT"), ("pick", "INTEGER DEFAULT 0"),
+                          ("ref_ts", "REAL")):
             if name not in cols:
                 self._db.execute(f"ALTER TABLE listings ADD COLUMN {name} {typ}")
 
@@ -244,7 +245,7 @@ class Store:
         with self.lock:
             return [(r[0] or "", r[1]) for r in self._db.execute(
                 """SELECT l.brand, o.label FROM observations o JOIN listings l ON l.id=o.listing_id
-                   WHERE o.label IS NOT NULL AND o.ts >= ?""", (since,))]
+                   WHERE o.label IN (0, 1) AND o.ts >= ?""", (since,))]
 
     def recent_sales(self, since: float) -> list[dict]:
         with self.lock:
@@ -263,12 +264,31 @@ class Store:
                                  (listing_id, time.time(), fields["favs"]))
 
     def update_refs(self, refs: dict[int, tuple]) -> None:
+        now = time.time()
         with self.lock:
             self._db.execute("BEGIN")
             self._db.executemany(
-                "UPDATE listings SET ref_median=?, ref_mean=?, ref_n=?, ref_method=? WHERE id=?",
-                [(*v, k) for k, v in refs.items()])
+                "UPDATE listings SET ref_median=?, ref_mean=?, ref_n=?, ref_method=?, ref_ts=? WHERE id=?",
+                [(*v, now, k) for k, v in refs.items()])
             self._db.execute("COMMIT")
+
+    def ref_targets(self, seen_since: float, stale_before: float, limit: int) -> list[dict]:
+        """Inserate, deren Vergleichspreis fehlt oder veraltet ist – die neuesten zuerst."""
+        with self.lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM listings WHERE last_seen >= ? AND (ref_ts IS NULL OR ref_ts < ?) "
+                "ORDER BY first_seen DESC LIMIT ?", (seen_since, stale_before, limit))]
+
+    def index_pool(self, since: float, limit: int) -> list[dict]:
+        """Nur die Spalten, die der Preis-Index braucht (schnell, auch bei sehr vielen Inseraten)."""
+        with self.lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT id, title, brand, size, condition, price, sources FROM listings "
+                "WHERE first_seen >= ? ORDER BY first_seen DESC LIMIT ?", (since, limit))]
+
+    def count_new_since(self, ts: float) -> int:
+        with self.lock:
+            return self._db.execute("SELECT COUNT(*) FROM listings WHERE first_seen >= ?", (ts,)).fetchone()[0]
 
     def listings_since(self, since: float, domain: str | None = None) -> list[dict]:
         q = "SELECT * FROM listings WHERE last_seen >= ?"
@@ -295,14 +315,20 @@ class Store:
             return [(r["ts"], r["favs"]) for r in self._db.execute(
                 "SELECT ts, favs FROM fav_history WHERE listing_id=? ORDER BY ts", (listing_id,))]
 
-    def prune(self, max_age_days: float = 21) -> None:
+    def prune(self, max_age_days: float = 7) -> None:
+        """Alte Inserate löschen (gemerkte, angeklickte usw. bleiben). Das Radar sammelt sehr viel –
+        ohne Aufräumen würde die Datenbank in Wochen auf Hunderttausende Einträge wachsen."""
         cutoff = time.time() - max_age_days * 86400
         with self.lock:
             self._db.execute("DELETE FROM listings WHERE last_seen < ? AND id NOT IN "
-                             "(SELECT listing_id FROM events WHERE listing_id IS NOT NULL)", (cutoff,))
+                             "(SELECT listing_id FROM events WHERE listing_id IS NOT NULL) AND id NOT IN "
+                             "(SELECT listing_id FROM observations WHERE label IN (0, 1))", (cutoff,))
             self._db.execute("DELETE FROM fav_history WHERE ts < ?", (cutoff,))
             self._db.execute("DELETE FROM id_clock WHERE ts < ?", (time.time() - 2 * 86400,))
             self._db.execute("DELETE FROM observations WHERE ts < ?", (time.time() - 45 * 86400,))
+            # ohne Ergebnis (nicht geprüft, gelöscht): nach einem Tag weg
+            self._db.execute("DELETE FROM observations WHERE (label IS NULL OR label = -1) AND ts < ?",
+                             (time.time() - 86400,))
 
     def count_flames(self, since: float) -> int:
         """Inserate mit Vinted-Flamme oder Angebots-Hinweis seit ``since``."""

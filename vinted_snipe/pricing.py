@@ -25,8 +25,8 @@ el los las y con para nuevo nueva
 damen herren frauen manner kinder women men woman man unisex
 """.split())
 
-MAX_POSTINGS = 2500
-MAX_CANDIDATES = 4000
+MAX_POSTINGS = 1200
+MAX_CANDIDATES = 1500
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 

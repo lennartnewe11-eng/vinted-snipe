@@ -153,6 +153,9 @@ Zwischenergebnis bleibt erhalten.
   Abrufen hat Vinted diese Angaben in unseren Tests nicht ausgeliefert. Unter „Profil & Quellen“
   kannst du optional dein Vinted-Session-Cookie eintragen, dann ruft das Tool Vinted als du ab.
   Das geschieht auf eigenes Risiko; das Cookie bleibt lokal.
+  Vinted erneuert das Login im Browser regelmäßig; ein kopiertes Cookie läuft irgendwann ab. Lehnt
+  Vinted es ab oder liefert damit keine Trefferliste mehr, scannt das Tool automatisch **ohne
+  Login weiter** und zeigt oben „Login abgelaufen“. Dann einfach ein neues Cookie eintragen.
 
 ## Kommandozeile
 
@@ -167,6 +170,14 @@ Weboberfläche mit eigener Datenbank oder anderem Port:
 `python3 -m vinted_snipe web --port 8080 --db ./meine.db`.
 
 ## Hinweise
+
+- **Viele Daten, trotzdem schnell:** Vergleichspreise werden nur für neue und gerade aktive Inserate
+  berechnet (400 pro Durchgang, neueste zuerst), nicht jedes Mal für alle. Inserate, die du nicht
+  gemerkt oder angeklickt hast, werden nach 7 Tagen gelöscht.
+- **Wenn Vinted bremst** (HTTP 403/429), pausiert das Radar komplett, zuerst 1 Minute, bei
+  Wiederholung länger (bis 10 Minuten). Fehler stehen mit Text oben in der Statuszeile.
+- **Suche hat Vorrang:** Während eine Suche im Tab „Suche“ läuft, pausieren die Lückenfüller.
+
 
 Vinted hat keine offizielle API. Das Tool liest die normalen Webseiten aus; ändert Vinted das
 Format, muss `vinted_snipe/scraper.py` angepasst werden. Es startet höchstens eine Abfrage pro
