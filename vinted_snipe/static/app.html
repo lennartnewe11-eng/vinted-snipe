@@ -40,6 +40,7 @@ h1 small { font-weight: 500; color: var(--text-secondary); font-size: 13px; marg
 .dot.on { background: var(--good); }
 .dot.busy { background: var(--accent); animation: blink 1s infinite; }
 .dot.err { background: #dc3c3d; }
+.dot.warn { background: #fbb315; }
 @keyframes blink { 50% { opacity: .35; } }
 button { font: inherit; cursor: pointer; }
 .btn { font-weight: 600; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
@@ -125,6 +126,33 @@ input[type=number] { width: 80px; }
 .error { background: #fdeaea; color: #8f1d1e; border: 1px solid #f3b9b9; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; display: none; }
 @media (prefers-color-scheme: dark) { .error { background: #3a1414; color: #f6b5b5; border-color: #5a2020; } }
 @media (max-width: 640px) { .hwrap, main { padding-left: 12px; padding-right: 12px; } .grid { grid-template-columns: repeat(2, 1fr); gap: 8px; } }
+/* Meine Suchen */
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 50; display: none; align-items: flex-start; justify-content: center; overflow: auto; padding: 40px 12px; }
+.overlay.on { display: flex; }
+.sheet { background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; width: min(860px, 100%); padding: 20px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+.sheet h2 { margin: 0 0 4px; font-size: 18px; }
+.sheet h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary); margin: 18px 0 8px; }
+.sheet .close { float: right; border: 0; background: none; font-size: 22px; color: var(--text-secondary); }
+.src { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.src .what { flex: 1; min-width: 0; }
+.src .what b { font-weight: 600; }
+.src .q { font-size: 12px; color: var(--text-secondary); }
+.src button { border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); border-radius: 6px; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.editor { background: var(--surface-2); border-radius: 10px; padding: 14px; margin-top: 10px; }
+.editor .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+.editor label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.editor input[type=text], .editor input[type=number] { width: 100%; }
+.catbox { position: relative; }
+.catchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.catchips span { background: var(--surface-1); border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; color: var(--text-primary); }
+.catchips button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; }
+.catsug { position: absolute; left: 0; right: 0; top: 100%; z-index: 5; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; max-height: 240px; overflow: auto; display: none; }
+.catsug div { padding: 6px 10px; cursor: pointer; font-size: 13px; color: var(--text-primary); }
+.catsug div:hover { background: var(--surface-2); }
+.quickcats { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.quickcats button { border: 1px dashed var(--border); background: none; color: var(--text-secondary); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+.settings label { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 4px 0; }
+@media (max-width: 640px) { .editor .grid2 { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -132,6 +160,7 @@ input[type=number] { width: 80px; }
   <div class="hwrap">
     <h1>Vinted Snipe <small>Radar</small></h1>
     <div class="links">
+      <a href="#" id="openSources" style="color:var(--accent);font-weight:600">⚙ Meine Suchen</a>
       <a href="/klassisch#search">Suche</a>
       <a href="/klassisch#saved">Gemerkt</a>
       <a href="/klassisch#profile">Quellen &amp; Profil</a>
@@ -143,6 +172,12 @@ input[type=number] { width: 80px; }
   </div>
 </header>
 <button class="newpill" id="newPill"></button>
+<div class="overlay" id="srcOverlay"><div class="sheet" role="dialog" aria-label="Meine Suchen">
+  <button class="close" id="srcClose" title="Schließen">×</button>
+  <h2>Meine Suchen</h2>
+  <div class="small">Diese Suchen prüft das Radar regelmäßig in ihrem Vinted-Takt. Mit einer Kategorie (z. B. Herren › Pullover) sucht schon Vinted nur dort – Kinderartikel kommen dann gar nicht erst rein.</div>
+  <div id="srcBody">lädt …</div>
+</div></div>
 <main>
   <div class="error" id="err"></div>
   <div class="bar">
@@ -403,7 +438,7 @@ async function loadScan() {
         <table><tr><th>Suche</th><th>Art</th><th class="num">Abrufe</th><th class="num">neu</th><th class="num">gute/Abruf</th><th></th></tr>${fill}</table>`
         : '<div>Noch keine – sie entstehen aus deinen Suchen.</div>'}
       <div style="margin-top:8px">Tempo: ${sc.rate} von höchstens ${sc.budget} Anfragen pro Minute · <label class="check" style="display:inline-flex"><input type="checkbox" id="exploreOn" ${sc.explore ? 'checked' : ''}> passende Suchen scannen</label>
-      · <select id="scanRate">${[[20, 'sparsam'], [40, 'normal'], [70, 'schnell']].map(([v, l]) => `<option value="${v}" ${+sc.budget === v ? 'selected' : ''}>${l} (${v}/Min.)</option>`).join('')}</select></div>`;
+      · <select id="scanRate">${[[20, 'sparsam'], [30, 'normal'], [40, 'zügig'], [60, 'schnell']].map(([v, l]) => `<option value="${v}" ${+sc.budget === v ? 'selected' : ''}>${l} (${v}/Min.)</option>`).join('')}</select></div>`;
   } catch (e) { $('#scanBody').textContent = String(e.message || e); }
 }
 $('#scan').addEventListener('toggle', () => { if ($('#scan').open) loadScan(); });
@@ -423,10 +458,11 @@ setInterval(() => { if ($('#scan').open) loadScan(); }, 10000);
 async function pulse() {
   try {
     const p = await api('/api/v2/pulse');
-    const dot = p.last_error ? 'err' : p.running ? 'busy' : p.enabled ? 'on' : '';
-    const errTxt = p.last_error ? ` · <span title="${esc(p.last_error)}" style="color:#dc3c3d">Fehler: ${esc(p.last_error.length > 60 ? p.last_error.slice(0, 60) + ' …' : p.last_error)}</span>` : '';
-    const txt = p.paused_for ? `Vinted bremst – Pause noch ${p.paused_for} s` : !p.enabled ? 'pausiert' : p.running ? 'lädt …' : p.next_in > 0 ? `nächste Vinted-Erneuerung in ${p.next_in} s` : 'wartet auf Vinted';
-    $('#scanLine').innerHTML = `Scannt laufend <b>${p.own}</b> ${p.own === 1 ? 'deiner Suchen' : 'deiner Suchen'}${p.fillers ? ` und <b>${p.fillers}</b> passende` : ''} · ${p.rate} Anfragen/Min. · <u>Details</u>`;
+    const throttleErr = p.last_error && /abgelehnt|429|403/.test(p.last_error);
+    const dot = p.paused_for ? 'warn' : p.last_error && !throttleErr ? 'err' : p.running ? 'busy' : p.enabled ? 'on' : '';
+    const errTxt = p.last_error && !throttleErr ? ` · <span title="${esc(p.last_error)}" style="color:#dc3c3d">Fehler: ${esc(p.last_error.length > 60 ? p.last_error.slice(0, 60) + ' …' : p.last_error)}</span>` : '';
+    const txt = p.paused_for ? `<span title="Vinted hat zu viele Anfragen gemeldet. Das Radar pausiert kurz und arbeitet danach langsamer weiter; das Tempo steigt von selbst wieder.">Kurze Pause (${p.paused_for} s), Vinted bremst · Tempo jetzt ${p.budget_now}/Min.</span>` : !p.enabled ? 'pausiert' : p.running ? 'lädt …' : p.next_in > 0 ? `nächste Vinted-Erneuerung in ${p.next_in} s` : 'wartet auf Vinted';
+    $('#scanLine').innerHTML = `Scannt laufend <b>${p.own}</b> ${p.own === 1 ? 'deiner Suchen' : 'deiner Suchen'}${p.fillers ? ` und <b>${p.fillers}</b> passende` : ''} · ${p.rate} Anfragen/Min.${p.budget_now < p.budget ? ` (gedrosselt auf ${p.budget_now}, Vinted hat gebremst)` : ''} · <u>Details</u>`;
     $('#liveText').innerHTML = `<span class="dot ${dot}"></span>${txt}${p.new_last_10min ? ` · ${p.new_last_10min} neu in 10 Min.` : ''}${errTxt}${!p.logged_in ? ' · <a href="/klassisch#profile" title="Mit Login: Flamme und Vinteds persönliche Empfehlungen">nicht eingeloggt</a>'
       : p.login_problem ? ` · <a href="/klassisch#profile" style="color:#dc3c3d" title="${esc(p.login_problem)}. Das Radar scannt ohne Login weiter. Neues Cookie unter Quellen &amp; Profil eintragen.">Login abgelaufen</a>` : ' · eingeloggt'}`;
     if (p.version !== lastVersion && !loading) {
@@ -441,6 +477,130 @@ async function pulse() {
     }
   } catch (e) { $('#liveText').innerHTML = '<span class="dot err"></span>keine Verbindung zum Programm'; }
 }
+// ---------- Meine Suchen ----------
+let srcData = null, cats = null, editing = null;
+const ORIGIN_LONG = { suche: 'aus deinem Suchverlauf', marke: 'oft angeklickte Marke', gemerkt: 'passend zu Gemerktem' };
+const listTxt = a => (a || []).join(', ');
+const splitTxt = v => v.split(',').map(x => x.trim()).filter(Boolean);
+async function openSources() { $('#srcOverlay').classList.add('on'); await loadSources(); }
+function closeSources() { $('#srcOverlay').classList.remove('on'); editing = null; }
+$('#openSources').addEventListener('click', e => { e.preventDefault(); openSources(); });
+$('#srcClose').addEventListener('click', closeSources);
+$('#srcOverlay').addEventListener('click', e => { if (e.target.id === 'srcOverlay') closeSources(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSources(); });
+async function loadSources() {
+  try { srcData = await api('/api/v2/sources'); renderSources(); } catch (e) { $('#srcBody').textContent = String(e.message || e); }
+  if (!cats) api('/api/categories?domain=' + (srcData ? srcData.domain : 'de')).then(c => { cats = c; }).catch(() => { cats = []; });
+}
+function specSummary(sp) {
+  const parts = [];
+  if (sp.brands && sp.brands.length) parts.push('Marken: <b>' + esc(listTxt(sp.brands)) + '</b>');
+  if (sp.terms && sp.terms.length) parts.push('Begriffe: <b>' + esc(listTxt(sp.terms)) + '</b>');
+  if (sp.categories && sp.categories.length) parts.push('Kategorie: <b>' + esc(sp.categories.map(c => c.title).join(', ')) + '</b>');
+  if (sp.exclude && sp.exclude.length) parts.push('ohne: ' + esc(listTxt(sp.exclude)));
+  if (sp.price_from || sp.price_to) parts.push(`Preis ${sp.price_from || 0}–${sp.price_to || '∞'} €`);
+  return parts.join(' · ') || '<i>alles</i>';
+}
+function renderSources() {
+  const d = srcData, st = d.settings;
+  const manual = d.manual.map(m => `<div class="src"><div class="what">${specSummary(m.spec)}
+      <div class="q">${m.queries.length} Abfrage${m.queries.length === 1 ? '' : 'n'}: ${esc(m.queries.slice(0, 6).join(' · '))}${m.queries.length > 6 ? ' …' : ''} · 24 Std.: ${m.new} neu, ${m.good} gute</div></div>
+      <button data-edit="${m.index}">Bearbeiten</button><button data-del="${m.index}" title="Nicht mehr beobachten">Löschen</button></div>`).join('')
+    || '<div class="small" style="padding:8px 0">Noch keine eigenen Suchen. Leg unten eine an.</div>';
+  const auto = d.auto.map((a, i) => `<div class="src"><div class="what">${esc(a.label)} <span class="tag" style="font-size:11px;padding:1px 7px;border-radius:999px;background:var(--surface-2);color:var(--text-secondary)">${ORIGIN_LONG[a.origin] || esc(a.origin)}</span>
+      <div class="q">24 Std.: ${a.new} neu, ${a.good} gute</div></div>
+      <button data-adopt="${i}" title="Als eigene Suche übernehmen und anpassen, z. B. Kategorie Herren ergänzen">Übernehmen &amp; anpassen</button><button data-block="${esc(a.key)}" title="Diese Suche nicht mehr automatisch beobachten">✕</button></div>`).join('')
+    || '<div class="small" style="padding:8px 0">Keine.</div>';
+  $('#srcBody').innerHTML = `
+    <h3>Eigene Suchen</h3>${manual}
+    <div id="editorSlot">${editing ? '' : '<button class="btn" id="newSrc" style="margin-top:10px">＋ Neue Suche</button>'}</div>
+    <h3>Automatisch beobachtet</h3>
+    <div class="small">Aus deinem Suchverlauf, deinen Klicks und Gemerktem. Mit „Übernehmen &amp; anpassen“ machst du daraus eine eigene Suche (z. B. mit Kategorie), das Original wird dann nicht mehr extra gescannt.</div>
+    ${auto}${d.blocked ? `<div class="small" style="margin-top:6px">${d.blocked} abgewählt · <a href="#" id="unblock">wieder zulassen</a></div>` : ''}
+    <h3>Einstellungen</h3>
+    <div class="settings">
+      <label><input type="checkbox" data-set="hide_kids" ${st.hide_kids ? 'checked' : ''}> <span><b>Kinderartikel ausblenden</b> – Kindergrößen (z. B. 128, 164, „8 Jahre“, „12 mesi“), Wörter wie „Kinder“, „enfant“, „ragazza“ und Kinder-Kategorien</span></label>
+      <label><input type="checkbox" data-set="auto_searches" ${st.auto_searches ? 'checked' : ''}> <span>Meine letzten Suchen (Tab „Suche“) automatisch weiter beobachten</span></label>
+      <label><input type="checkbox" data-set="auto_brands" ${st.auto_brands ? 'checked' : ''}> <span>Oft angeklickte Marken automatisch beobachten</span></label>
+      <label><input type="checkbox" data-set="auto_saved" ${st.auto_saved ? 'checked' : ''}> <span>Passend zu gemerkten Inseraten automatisch suchen</span></label>
+      <label><input type="checkbox" data-set="explore" ${st.explore ? 'checked' : ''}> <span>Zwischendurch passende Suchen scannen (andere Sprache, ähnliche Marken)</span></label>
+      <label style="align-items:center">Tempo: <select data-set="scan_rate">${[[20, 'sparsam – 20'], [30, 'normal – 30'], [40, 'zügig – 40'], [60, 'schnell – 60 (Vinted bremst eher)']].map(([v, l]) => `<option value="${v}" ${+st.scan_rate === v ? 'selected' : ''}>${l} Anfragen/Min.</option>`).join('')}</select>
+        <span class="small">Bremst Vinted, senkt das Radar das Tempo von selbst.</span></label>
+    </div>`;
+  if (editing) renderEditor();
+}
+function renderEditor() {
+  const sp = editing.spec;
+  const roots = (cats || []).filter(c => c.depth === 0 && /^(damen|herren|women|men|femmes|hommes|donna|uomo)$/i.test(c.title));
+  $('#editorSlot').innerHTML = `<div class="editor">
+    <div class="grid2">
+      <label>Marken (durch Komma getrennt)<input type="text" id="edBrands" value="${esc(listTxt(sp.brands))}" placeholder="z. B. Ralph Lauren, Moncler"></label>
+      <label>Begriffe (durch Komma getrennt)<input type="text" id="edTerms" value="${esc(listTxt(sp.terms))}" placeholder="z. B. pullover, hemd"></label>
+      <label class="catbox">Kategorien<input type="text" id="edCat" placeholder="tippen, z. B. Herren Pullover" autocomplete="off">
+        <div class="catsug" id="catSug"></div>
+        <div class="quickcats">${roots.map(r => `<button type="button" data-root="${r.id}">nur ${esc(r.title)}</button>`).join('')}</div>
+        <div class="catchips" id="catChips"></div></label>
+      <label>Wörter ausschließen<input type="text" id="edExclude" value="${esc(listTxt(sp.exclude))}" placeholder="z. B. defekt, fake"></label>
+      <label>Preis ab (€)<input type="number" id="edFrom" min="0" value="${sp.price_from ?? ''}"></label>
+      <label>Preis bis (€)<input type="number" id="edTo" min="0" value="${sp.price_to ?? ''}"></label>
+    </div>
+    <div class="small" style="margin:8px 0">Marken × Begriffe werden einzeln abgefragt (2 Marken × 2 Begriffe = 4 Abfragen). Die Kategorie gilt für alle.</div>
+    <button class="btn primary" id="edSave">Speichern</button> <button class="btn" id="edCancel">Abbrechen</button>
+  </div>`;
+  renderCatChips();
+  const input = $('#edCat'), sug = $('#catSug');
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q || !cats) { sug.style.display = 'none'; return; }
+    const words = q.split(/\s+/);
+    const hits = cats.filter(c => words.every(w => c.path.toLowerCase().includes(w))).slice(0, 30);
+    sug.innerHTML = hits.map(c => `<div data-cat="${c.id}">${esc(c.path)}</div>`).join('') || '<div>nichts gefunden</div>';
+    sug.style.display = 'block';
+  });
+  sug.addEventListener('click', e => { const el = e.target.closest('[data-cat]'); if (!el) return; addCat(+el.dataset.cat); input.value = ''; sug.style.display = 'none'; });
+}
+function addCat(id) {
+  const c = (cats || []).find(x => x.id === id); if (!c) return;
+  if (!editing.spec.categories.some(x => x.id === id)) editing.spec.categories.push({ id: c.id, title: c.path });
+  renderCatChips();
+}
+function renderCatChips() {
+  $('#catChips').innerHTML = editing.spec.categories.map((c, i) => `<span>${esc(c.title)} <button type="button" data-uncat="${i}">×</button></span>`).join('');
+}
+function startEdit(spec, index, blockKeys) {
+  editing = { index, blockKeys: blockKeys || null,
+    spec: { brands: [...(spec.brands || [])], terms: [...(spec.terms || [])], categories: (spec.categories || []).map(c => ({ ...c })),
+            exclude: [...(spec.exclude || [])], price_from: spec.price_from ?? null, price_to: spec.price_to ?? null,
+            sizes: spec.sizes || [], conditions: spec.conditions || [], domain: spec.domain } };
+  renderSources();
+  $('#editorSlot').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+$('#srcBody').addEventListener('click', async e => {
+  const t = e.target;
+  try {
+    if (t.id === 'newSrc') return startEdit({}, null);
+    if (t.dataset.edit != null) return startEdit(srcData.manual.find(m => m.index === +t.dataset.edit).spec, +t.dataset.edit);
+    if (t.dataset.adopt != null) { const a = srcData.auto[+t.dataset.adopt]; return startEdit(a.spec || {}, null, srcData.auto.filter(x => JSON.stringify(x.spec) === JSON.stringify(a.spec)).map(x => x.key)); }
+    if (t.dataset.del != null) { if (!confirm('Diese Suche nicht mehr beobachten?')) return; srcData = await api('/api/v2/sources/delete', { index: +t.dataset.del }); editing = null; return renderSources(); }
+    if (t.dataset.block) { srcData = await api('/api/v2/sources/block', { keys: [t.dataset.block] }); return renderSources(); }
+    if (t.id === 'unblock') { e.preventDefault(); srcData = await api('/api/v2/sources/block', { clear: true }); return renderSources(); }
+    if (t.dataset.root) { addCat(+t.dataset.root); return; }
+    if (t.dataset.uncat != null) { editing.spec.categories.splice(+t.dataset.uncat, 1); return renderCatChips(); }
+    if (t.id === 'edCancel') { editing = null; return renderSources(); }
+    if (t.id === 'edSave') {
+      const sp = { ...editing.spec, brands: splitTxt($('#edBrands').value), terms: splitTxt($('#edTerms').value),
+        exclude: splitTxt($('#edExclude').value), price_from: $('#edFrom').value || null, price_to: $('#edTo').value || null };
+      srcData = await api('/api/v2/sources/save', { spec: sp, index: editing.index, block_keys: editing.blockKeys });
+      editing = null; renderSources(); load({ quiet: true });
+    }
+  } catch (err) { showError(err); }
+});
+$('#srcBody').addEventListener('change', async e => {
+  const k = e.target.dataset.set; if (!k) return;
+  const v = e.target.type === 'checkbox' ? e.target.checked : +e.target.value;
+  try { srcData = await api('/api/v2/settings', { [k]: v }); renderSources(); load({ quiet: true }); } catch (err) { showError(err); }
+});
+
 syncControls();
 load({ markSeen: true }).then(pulse);
 setInterval(pulse, 3000);

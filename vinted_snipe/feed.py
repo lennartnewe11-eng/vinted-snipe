@@ -12,7 +12,7 @@ import traceback
 from dataclasses import dataclass
 
 from .analysis import normalize, parse_size_list, price_stats
-from .words import term_in
+from .words import is_junk, is_kids, term_in
 from .exhaustive import crawl, crawl_newest, weighted_histogram, weighted_stats
 from .pricing import PriceIndex, _brand_key, compute_references, source_medians
 from .profile import Profile, build_profile
@@ -28,11 +28,13 @@ DEFAULT_CONFIG = {
     "auto_brands": True,      # Lieblingsmarken aus dem Profil beobachten
     "auto_saved": True,       # zu gemerkten Inseraten passende Suchen beobachten
     "picks": True,            # mit Login: Vinteds Empfehlungen von der Startseite einbeziehen
-    "label_checks": 3,        # Inseratsseiten je Wartung, um die Verkaufs-Prognose zu lernen
+    "label_checks": 2,        # Inseratsseiten je Wartung, um die Verkaufs-Prognose zu lernen
     "max_sources": 10,        # Abfragen pro Runde (klassischer Feed)
     "explore": True,          # Radar: zwischendurch passende Suchen scannen (Lückenfüller)
-    "scan_rate": 40,          # Radar: höchstens so viele Anfragen pro Minute
-    "explore_blocked": [],    # Radar: Lückenfüller, die der Nutzer nicht mehr will
+    "scan_rate": 30,          # Radar: höchstens so viele Anfragen pro Minute
+    "explore_blocked": [],
+    "hide_kids": True,        # Kinderartikel ausblenden (Kindergrößen, Kinder-Wörter, Kinder-Kategorie)
+    "auto_blocked": [],       # automatisch beobachtete Suchen, die der Nutzer nicht will    # Radar: Lückenfüller, die der Nutzer nicht mehr will
     "detail_checks": 4,       # Inseratsseiten pro Runde (Likes, Angebote, Upload-Zeit)
     "cookie": "",             # optional: eigenes Vinted-Login
 }
@@ -328,6 +330,10 @@ def apply_filters(items: list[dict], f: dict) -> list[dict]:
             continue
         if f.get("hide_pushed") and d.get("upload_note"):
             continue
+        if f.get("hide_kids") and is_kids(d):
+            continue
+        if f.get("hide_junk", True) and is_junk(d):
+            continue          # Gewinnspiel, Tausch, Suchanzeige, Platzhalterpreis
         if sizes and normalize(d.get("size") or "").replace(",", ".") not in sizes:
             continue
         if conds:
@@ -414,7 +420,7 @@ class FeedEngine:
         cfg["interval"] = max(45, int(cfg["interval"]))
         cfg["max_sources"] = max(1, min(30, int(cfg["max_sources"])))
         cfg["detail_checks"] = max(0, min(20, int(cfg["detail_checks"])))
-        cfg["scan_rate"] = max(10, min(120, int(cfg.get("scan_rate") or 40)))
+        cfg["scan_rate"] = max(10, min(120, int(cfg.get("scan_rate") or 30)))
         cfg["sources"] = [clean_spec(s) for s in cfg["sources"]]
         self.store.set_setting("feed_config", cfg)
         if (cfg.get("cookie") or "").strip() != self.client.cookie:
@@ -452,8 +458,11 @@ class FeedEngine:
             # zu gemerkten Inseraten: Marke + typischer Begriff (z. B. "Ralph Lauren" + "polo")
             for spec in self.saved_specs(prof)[:3]:
                 out += expand_spec({**spec, "domain": cfg["domain"]}, "gemerkt")
+        blocked = set(cfg.get("auto_blocked") or [])
         seen, uniq = set(), []
         for s in out:
+            if s.origin != "manuell" and s.key in blocked:
+                continue          # automatische Suche, die du abgewählt hast
             if s.key not in seen:
                 seen.add(s.key)
                 uniq.append(s)
@@ -683,7 +692,8 @@ class FeedEngine:
             if n_seen >= 3 and d["id"] not in clicked and not d["saved"]:
                 d["score"] = round(d["score"] - min(15.0, 3.0 * (n_seen - 2)), 1)
         total = len(items)
-        items = apply_filters(items, {**filters, "max_age_h": max_age_h})
+        items = apply_filters(items, {"hide_kids": self.config.get("hide_kids", True), **filters,
+                                      "max_age_h": max_age_h})
         if filters.get("unseen"):
             items = [d for d in items if d["seen_count"] < 2 or d["id"] in clicked or d["saved"]]
         items.sort(key=SORTS.get(sort, SORTS["score"]))

@@ -41,10 +41,21 @@ Suche.
   angeklickt oder gemerkt; gezählt wird nur, wer ein Inserat zuerst gefunden hat). Ergiebige werden
   öfter gescannt, schwache seltener, neue bekommen erst einmal eine Chance. Unter **„Scannt
   laufend … · Details“** siehst du alle Suchen mit ihrem Ertrag, kannst eine passende Suche mit
-  📌 als eigene übernehmen oder mit ✕ abwählen und das Tempo einstellen (sparsam 20, normal 40,
-  schnell 70 Anfragen pro Minute). Deine eigenen Suchen haben immer Vorrang, beim Abfragen und
+  📌 als eigene übernehmen oder mit ✕ abwählen und das Tempo einstellen (sparsam 20, normal 30, zügig 40,
+  schnell 60 Anfragen pro Minute). Deine eigenen Suchen haben immer Vorrang, beim Abfragen und
   im Feed: Was nur ein Lückenfüller gefunden hat, rutscht etwas nach unten, außer es passt zu dir.
   Auch beim Abgleich zählen Übersetzungen: Eine Suche „pullover“ nimmt „Pull Ralph Lauren“ mit.
+- **⚙ Meine Suchen** (oben links im Radar): Hier legst du die regelmäßigen Suchen selbst fest:
+  Marken, Begriffe, **Kategorien** (Suchfeld über alle Vinted-Kategorien, dazu „nur Damen“/„nur
+  Herren“), Wörter ausschließen und Preisbereich. Mit einer Kategorie sucht schon Vinted nur dort.
+  Automatisch beobachtete Suchen (Suchverlauf, oft angeklickte Marken, zu Gemerktem) kannst du mit
+  „Übernehmen & anpassen“ zur eigenen Suche machen oder mit ✕ abwählen. Dort stehen auch die
+  Einstellungen: Kinderartikel ausblenden, automatische Quellen, passende Suchen, Tempo.
+- **Kinderartikel ausblenden** (Standard: an): Kindergrößen (62–176 cm wie „128“, „164“, Alter wie
+  „8 Jahre“, „14 ans“, „12 mesi“), Wörter wie „Kinder“, „enfant“, „bambino“, „ragazza“, „junior“
+  im Titel und Kinder-Kategorien.
+- **Keine Schein-Angebote:** Gewinnspiele („jeu concours“, „Gewinnspiel“), Tausch- und Suchanzeigen
+  und Platzhalterpreise unter 2 € werden immer ausgeblendet.
 - **Live ohne Warten.** Die Seite fragt alle 3 Sekunden beim Programm nach. Neues erscheint von
   selbst (Karte mit „NEU“); bist du weiter unten, erscheint oben „▲ 3 neue Gelegenheiten“.
   **↻ Aktualisieren** (oder Taste **R**) sortiert sofort neu und schaut bei Vinted nach.
@@ -174,8 +185,14 @@ Weboberfläche mit eigener Datenbank oder anderem Port:
 - **Viele Daten, trotzdem schnell:** Vergleichspreise werden nur für neue und gerade aktive Inserate
   berechnet (400 pro Durchgang, neueste zuerst), nicht jedes Mal für alle. Inserate, die du nicht
   gemerkt oder angeklickt hast, werden nach 7 Tagen gelöscht.
-- **Wenn Vinted bremst** (HTTP 403/429), pausiert das Radar komplett, zuerst 1 Minute, bei
-  Wiederholung länger (bis 10 Minuten). Fehler stehen mit Text oben in der Statuszeile.
+- **Sparsam abfragen:** Pro Suche und Vinted-Erneuerung meist nur 2 Abrufe (kurz vor der
+  erwarteten Erneuerung und 8 s danach), Inseratsseiten nur, wenn im Tempo Luft ist.
+- **Wenn Vinted bremst** (HTTP 403/429), pausiert das Radar komplett (1 Minute, bei Wiederholung
+  länger, bis 10 Minuten; eine Wartezeit-Angabe von Vinted wird beachtet) und **senkt das Tempo**
+  um 40 %. Danach steigt es langsam wieder (+2 Anfragen/Min. pro Minute), eine Stunde lang aber
+  höchstens bis 85 % des Tempos, bei dem Vinted gebremst hat. Im Test lag die Grenze bei etwa
+  35 Anfragen pro Minute; Standard ist deshalb 30.
+  So pendelt es sich knapp unter dem ein, was Vinted gerade duldet.
 - **Suche hat Vorrang:** Während eine Suche im Tab „Suche“ läuft, pausieren die Lückenfüller.
 
 

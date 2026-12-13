@@ -217,7 +217,9 @@ class TasteTest(unittest.TestCase):
         self.store.add_event("save", 1)
         sc = self.scores()
         self.assertGreater(sc[20]["score"], sc[21]["score"] + 3)      # M passt, XXL nicht
-        self.assertGreater(sc[20]["score"], sc[22]["score"])
+        self.assertNotIn(22, sc)                                       # 164 = Kindergröße: ausgeblendet
+        shown = {d["id"]: d for d in self.eng.feed({"max_age_h": 24, "hide_kids": False})["items"]}
+        self.assertGreater(shown[20]["score"], shown[22]["score"])
 
     def test_saved_items_become_sources(self):
         self.store.add_event("save", 1)

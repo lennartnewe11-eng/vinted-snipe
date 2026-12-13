@@ -49,23 +49,42 @@ class FakeClient:
 
 
 class ClockTest(unittest.TestCase):
-    def test_learns_period_and_polls_densely_near_refresh(self):
+    def test_learns_period_and_polls_sparingly_around_refresh(self):
         c = SourceClock()
         self.assertTrue(c.due(0))
         c.seen(0, changed=False)
         self.assertFalse(c.due(10))
         self.assertTrue(c.due(31))                 # Takt unbekannt: alle 30 s
-        c.seen(31, changed=True)
-        c.seen(31 + 130, changed=True)             # eine Erneuerung nach 130 s
-        self.assertAlmostEqual(c.period, 0.75 * 125 + 0.25 * 130)
-        t = 161
-        self.assertFalse(c.due(t + 20))            # nächste Erneuerung weit weg: nur Sicherheitsnetz
-        c.last_poll = t + 115
-        self.assertTrue(c.due(t + 122))            # kurz davor: alle 6 s
+        c.seen(100, changed=True)                  # erste Erneuerung (Lücke > 20 s: Zeitpunkt = Abruf)
+        self.assertEqual(c.last_change, 100)
+        c.seen(229, changed=False)
+        c.seen(235, changed=True)                  # zwischen 229 und 235 erneuert -> 232
+        self.assertEqual(c.last_change, 232)
+        self.assertAlmostEqual(c.period, 0.75 * 125 + 0.25 * 132)
+        exp = 232 + c.period
+        self.assertFalse(c.due(exp - 30))          # weit vor der Erneuerung: kein Abruf
+        self.assertTrue(c.due(exp - 0.5))          # kurz davor
+        c.seen(exp - 0.5, changed=False)
+        self.assertFalse(c.due(exp + 3))
+        self.assertTrue(c.due(exp + 8))            # danach alle 8 s
         # eine verpasste Erneuerung (Lücke = 2 Takte) verfälscht den Takt nicht
         p = c.period
-        c.seen(t + 2 * p, changed=True)
+        c.last_poll = 0
+        c.seen(c.last_change + 2 * p, changed=True)
         self.assertAlmostEqual(c.period, p, places=3)
+
+    def test_about_two_polls_per_refresh(self):
+        c = SourceClock()
+        polls, t, refresh = 0, 0.0, 50.0
+        last_seen_refresh = -1
+        while t < 3600:
+            if c.due(t):
+                polls += 1
+                n = int((t - refresh) // 125) if t >= refresh else -1
+                c.seen(t, changed=n > last_seen_refresh)
+                last_seen_refresh = max(last_seen_refresh, n)
+            t += 1
+        self.assertLess(polls / (3600 / 125), 2.6)
 
 
 class DisappearedTest(unittest.TestCase):
@@ -334,7 +353,9 @@ class LoginFallbackTest(unittest.TestCase):
         c, calls = self.client(lambda url, login: HTTPStatusError("abgelehnt", 403) if login else ok)
         self.assertEqual(c._get("https://www.vinted.de/catalog"), ok)
         self.assertEqual(calls, [True, False])
-        self.assertFalse(c.login_active())
+        self.assertTrue(c.login_active())                   # ein Fehlschlag kann auch Bremse sein
+        c._get("https://www.vinted.de/catalog")
+        self.assertFalse(c.login_active())                  # zweiter: Login gilt als abgelaufen
         self.assertIn("abgelaufen", c.cookie_error)
         c._get("https://www.vinted.de/catalog")
         self.assertEqual(calls[-1], False)                  # danach gleich ohne Login
@@ -355,6 +376,7 @@ class LoginFallbackTest(unittest.TestCase):
         try:
             c, calls = self.client(lambda url, login: "<html>Anmelden</html>" if login else listing_html)
             items, _ = c.fetch_page(SearchQuery(text="x"), 1)
+            c.fetch_page(SearchQuery(text="x"), 1)
         finally:
             sc.parse_catalog_html = good
         self.assertEqual([l.id for l in items], [1])
@@ -402,3 +424,31 @@ class BackoffTest(unittest.TestCase):
         self.assertEqual(fake.requests, n)                  # in der Pause keine einzige Anfrage
         self.assertIn("Pause", eng.status["phase"])
         self.assertGreater(eng.pulse()["paused_for"], 0)
+
+
+class SourcesTest(unittest.TestCase):
+    def test_edit_delete_block_and_adopt(self):
+        eng = RadarEngine(Store(":memory:"))
+        eng.client = FakeClient()
+        eng.store.add_event("search", None, {"brands": ["Moncler"], "terms": [], "domain": "de"})
+        eng.invalidate_profile()
+        ov = eng.sources_overview()
+        self.assertEqual([a["label"] for a in ov["auto"]], ["Moncler"])
+        # übernehmen & Kategorie "Herren" ergänzen: das automatische Original wird abgewählt
+        key = ov["auto"][0]["key"]
+        ov = eng.save_source({"brands": ["Moncler"], "categories": [{"id": 5, "title": "Herren"}]},
+                             block_keys=[key])
+        self.assertEqual(len(ov["manual"]), 1)
+        self.assertEqual(ov["auto"], [])
+        sq = [s for s in eng.active_sources() if s.origin == "manuell"][0]
+        self.assertEqual(sq.query.extra_params, {"catalog[]": ["5"]})
+        # bearbeiten
+        ov = eng.save_source({"brands": ["Moncler", "Stone Island"], "categories": [{"id": 5, "title": "Herren"}]},
+                             index=0)
+        self.assertEqual(len(ov["manual"][0]["queries"]), 2)
+        with self.assertRaises(ValueError):
+            eng.save_source({"brands": [], "terms": []})
+        ov = eng.delete_source(0)
+        self.assertEqual(ov["manual"], [])
+        ov = eng.block_auto(None, clear=True)
+        self.assertEqual([a["label"] for a in ov["auto"]], ["Moncler"])

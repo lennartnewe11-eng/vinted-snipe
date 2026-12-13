@@ -226,9 +226,10 @@ class _TransientError(Exception):
 
 
 class HTTPStatusError(VintedError):
-    def __init__(self, msg: str, code: int):
+    def __init__(self, msg: str, code: int, retry_after: float = 0.0):
         super().__init__(msg)
         self.code = code
+        self.retry_after = retry_after        # Sekunden, falls Vinted das mitteilt
 
 
 COOKIE_RETRY = 1800      # nach einem gescheiterten Login 30 Min. ohne Login weiterarbeiten
@@ -278,10 +279,16 @@ class VintedClient:
         return bool(self.cookie) and time.time() - self.cookie_failed_at > COOKIE_RETRY
 
     def _login_failed(self, why: str) -> None:
-        self.cookie_failed_at = time.time()
-        self.cookie_error = why
+        """Erst nach zwei Fehlschlägen in 15 Min. gilt das Login als abgelaufen (ein einzelner kann
+        auch eine Bremse von Vinted sein)."""
+        now = time.time()
+        self._login_fails = [t for t in getattr(self, "_login_fails", []) if now - t < 900] + [now]
+        if len(self._login_fails) >= 2:
+            self.cookie_failed_at = now
+            self.cookie_error = why
 
     def set_cookie(self, cookie: str) -> None:
+        self._login_fails = []
         self.cookie = (cookie or "").strip()
         self.cookie_failed_at = 0.0
         self.cookie_error = ""
@@ -376,9 +383,12 @@ class VintedClient:
                 return body.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             if e.code in (403, 429):
+                try:
+                    wait = float((e.headers or {}).get("Retry-After") or 0)
+                except (TypeError, ValueError):
+                    wait = 0.0
                 raise HTTPStatusError(
-                    f"Vinted hat die Anfrage abgelehnt (HTTP {e.code}). Kurz warten und "
-                    "weniger Seiten laden.", e.code
+                    f"Vinted hat die Anfrage abgelehnt (HTTP {e.code}): zu viele Anfragen.", e.code, wait
                 ) from e
             raise HTTPStatusError(f"HTTP {e.code} beim Laden von {url}", e.code) from e
         except urllib.error.URLError as e:

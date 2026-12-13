@@ -26,17 +26,26 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from .explore import Explorer, candidates
-from .feed import (FeedEngine, SORTS, SourceQuery, apply_filters, diversify, enrich)
+from .feed import (FeedEngine, SORTS, SourceQuery, apply_filters, clean_spec, diversify, enrich,
+                   expand_spec, spec_label)
 from .predict import HORIZON_MIN, SellModel, brand_sell_rates, features, ref_trust, sell_label
 from .profile import Profile, build_profile
 from .scraper import PER_PAGE, VintedError
+from .words import is_junk, is_kids
 
 DEFAULT_PERIOD = 125.0     # Sekunden zwischen zwei Erneuerungen einer Vinted-Suche (gemessen)
 PICKS_KEY = "vinted_picks"
 
 
 class SourceClock:
-    """Lernt, wann Vinted die Ergebnisse einer Quelle das nächste Mal erneuert."""
+    """Lernt, wann Vinted die Ergebnisse einer Quelle das nächste Mal erneuert.
+
+    Sparsam: ein Abruf kurz vor der erwarteten Erneuerung, danach alle 8 s, bis sie da ist –
+    meist 2 Abrufe pro Erneuerung. Dazu ein Sicherheitsnetz, falls sich der Takt verschiebt.
+    """
+
+    LEAD = 1.0        # so viele Sekunden vor der erwarteten Erneuerung zum ersten Mal abfragen
+    STEP = 8.0        # danach in diesem Abstand, bis die Erneuerung da ist
 
     def __init__(self):
         self.last_poll = 0.0
@@ -44,39 +53,47 @@ class SourceClock:
         self.period = DEFAULT_PERIOD
         self.force = True
 
+    def expected(self, now: float) -> float | None:
+        """Zeitpunkt der nächsten erwarteten Erneuerung (oder None, solange unbekannt)."""
+        if self.last_change is None:
+            return None
+        t = self.last_change + self.period
+        while t < now - self.period * 0.5:      # mehrere verpasst: auf die nächste zielen
+            t += self.period
+        return t
+
     def due(self, now: float) -> bool:
         if self.force:
             return True
         since_poll = now - self.last_poll
-        if self.last_change is None:
+        exp = self.expected(now)
+        if exp is None:
             return since_poll >= 30            # Takt noch unbekannt
-        until = self.last_change + self.period - now
-        while until < -self.period * 0.6:      # mehrere Erneuerungen verpasst: auf die nächste zielen
-            until += self.period
-        if until > 8:
-            return since_poll >= max(60.0, self.period * 0.75)   # Sicherheitsnetz
-        return since_poll >= 6                 # kurz vor/nach der erwarteten Erneuerung: dicht abfragen
+        if now < exp - self.LEAD:
+            return since_poll >= self.period * 1.5    # Sicherheitsnetz
+        return since_poll >= self.STEP
 
     def seen(self, now: float, changed: bool) -> None:
+        prev_poll = self.last_poll
         self.last_poll = now
         self.force = False
         if not changed:
             return
+        # Die Erneuerung lag irgendwo zwischen dem letzten und diesem Abruf
+        at = (prev_poll + now) / 2 if prev_poll and now - prev_poll < 20 else now
         if self.last_change is not None:
-            gap = now - self.last_change
+            gap = at - self.last_change
             k = max(1, round(gap / self.period))
             obs = gap / k
             if 60 < obs < 400:
                 self.period = 0.75 * self.period + 0.25 * obs
-        self.last_change = now
+        self.last_change = at
 
     def next_in(self, now: float) -> float:
-        if self.last_change is None:
+        exp = self.expected(now)
+        if exp is None:
             return max(0.0, 30 - (now - self.last_poll))
-        until = self.last_change + self.period - now
-        while until < 0:
-            until += self.period
-        return until
+        return max(0.0, exp - now)
 
 
 def disappeared(prev: list[int], cur: list[int], margin: int = 6) -> list[int]:
@@ -122,6 +139,11 @@ class RadarEngine(FeedEngine):
         self.searching = 0
         self.backoff = 0.0
         self.pause_until = 0.0
+        self.budget_now = float(self.config.get("scan_rate", 40))
+        self.throttle_count = 0
+        self.ceiling = 0.0
+        self.ceiling_until = 0.0
+        self.last_throttle = 0.0
         self.client.on_cookie_change = self._save_cookie
         self._cookie_saved = 0.0
         self.status.update(phase="startet", radar=True)
@@ -174,9 +196,7 @@ class RadarEngine(FeedEngine):
             except VintedError as e:
                 self._err(e)
                 if "abgelehnt" in str(e) or getattr(e, "code", 0) in (403, 429):
-                    # Vinted bremst: komplett pausieren, bei Wiederholung länger (1, 2, 4 … 10 Min.)
-                    self.backoff = min(600.0, max(60.0, self.backoff * 2))
-                    self.pause_until = time.time() + self.backoff
+                    self.throttled(getattr(e, "retry_after", 0.0))
             except Exception as e:
                 self._err(e)
                 traceback.print_exc()
@@ -190,6 +210,21 @@ class RadarEngine(FeedEngine):
         self.status["running"] = True
         self.pool.submit(run)
         return True
+
+    def throttled(self, retry_after: float = 0.0) -> None:
+        """Vinted bremst: komplett pausieren (1, 2, 4 … 10 Min.) und das Tempo dauerhaft senken.
+        Danach steigt es langsam wieder (+2 Anfragen/Min. pro Minute) – so pendelt sich das Radar
+        knapp unter der Grenze ein, die Vinted gerade duldet."""
+        self.backoff = min(600.0, max(60.0, self.backoff * 2, retry_after))
+        self.pause_until = time.time() + self.backoff
+        now = time.time()
+        rate = float(self.status.get("rate") or self.budget_now)
+        self.budget_now = max(8.0, min(self.budget_now, rate) * 0.6)
+        # merken, wo die Grenze lag: eine Stunde lang höchstens 85 % davon
+        self.ceiling = max(10.0, min(self.budget_now / 0.6, rate) * 0.85)
+        self.ceiling_until = now + 3600
+        self.throttle_count += 1
+        self.last_throttle = now
 
     def rate_per_min(self, now: float) -> float:
         """Anfragen an Vinted in der letzten Minute."""
@@ -208,7 +243,11 @@ class RadarEngine(FeedEngine):
             self.status["phase"] = f"Vinted bremst – Pause noch {round(self.pause_until - now)} s"
             self.status["next_run"] = self.pause_until
             return
-        budget = cfg.get("scan_rate", 40)
+        limit = float(cfg.get("scan_rate", 30))
+        if now < self.ceiling_until:
+            limit = min(limit, self.ceiling)
+        self.budget_now = min(limit, self.budget_now + self.TICK * 2 / 60)
+        budget = self.budget_now
         rate = self.rate_per_min(now)
         self.status["rate"] = round(rate)
         sources = self.active_sources()[:30]
@@ -236,7 +275,7 @@ class RadarEngine(FeedEngine):
                 if not f or not self._submit(f.sq.key, self.poll_filler, f):
                     break
                 rate += 1
-        if now - self._last_maint > 30 and len(self.inflight) < 2:
+        if now - self._last_maint > 30 and len(self.inflight) < 2 and rate < budget:
             if self._submit("maint", self.maintenance):
                 self._last_maint = now
         nxt = [self.clocks[s.key].next_in(now) for s in sources if s.key in self.clocks]
@@ -365,6 +404,8 @@ class RadarEngine(FeedEngine):
     def maintenance(self, item_checks: bool = True) -> None:
         self.refresh_references()
         self._record_observations()
+        # Inseratsseiten prüfen kostet Anfragen: nur, wenn im Tempo noch Luft ist
+        item_checks = item_checks and self.status.get("rate", 0) < self.budget_now * 0.7
         self._resolve_observations(item_checks)
         if item_checks:
             self._confirm_gone()
@@ -392,11 +433,14 @@ class RadarEngine(FeedEngine):
         if not first:
             return
         clicked, saved, hidden = self.clicked_ids(), self.saved_ids(), self.hidden_ids()
+        hide_kids = self.config.get("hide_kids", True)
         credit: dict[str, float] = {}
         new: dict[str, int] = {}
         for d in enrich([r for r in rows if r["id"] in first], self.profile(), self.store.id_clock(), now):
             if d["age_min"] > 180:
                 continue          # alte Inserate (z. B. beim ersten Abruf mitgeladen) zählen nicht
+            if (hide_kids and is_kids(d)) or is_junk(d):
+                continue          # ausgeblendete Kinderartikel/Gewinnspiele sind für dich kein Ertrag
             k = first[d["id"]]
             new[k] = new.get(k, 0) + 1
             p = self.model.predict(self._features(d))
@@ -435,6 +479,57 @@ class RadarEngine(FeedEngine):
                 "explore": cfg.get("explore", True), "rate": self.status.get("rate", 0),
                 "budget": cfg.get("scan_rate", 40), "blocked": len(cfg.get("explore_blocked") or [])}
 
+    # ---------- Regelmäßige Suchen verwalten ----------
+    SETTING_KEYS = ("auto_searches", "auto_brands", "auto_saved", "explore", "hide_kids", "scan_rate")
+
+    def sources_overview(self) -> dict:
+        cfg = self.config
+        stats = self.source_stats
+        manual = []
+        for i, spec in enumerate(cfg["sources"]):
+            spec = {**spec, "domain": spec.get("domain") or cfg["domain"]}
+            qs = expand_spec(spec, "manuell")
+            manual.append({"index": i, "spec": spec, "label": spec_label(clean_spec(spec)),
+                           "queries": [q.label for q in qs],
+                           "new": sum(stats.get(q.key, {}).get("new", 0) for q in qs),
+                           "good": round(sum(stats.get(q.key, {}).get("good", 0) for q in qs), 1)})
+        auto = [{"key": s.key, "label": s.label, "origin": s.origin, "spec": s.spec,
+                 "new": stats.get(s.key, {}).get("new", 0), "good": stats.get(s.key, {}).get("good", 0)}
+                for s in self.active_sources() if s.origin != "manuell"]
+        return {"manual": manual, "auto": auto, "blocked": len(cfg.get("auto_blocked") or []),
+                "settings": {k: cfg.get(k) for k in self.SETTING_KEYS}, "domain": cfg["domain"]}
+
+    def save_source(self, spec: dict, index: int | None = None, block_keys: list[str] | None = None) -> dict:
+        spec = clean_spec({**spec, "domain": spec.get("domain") or self.config["domain"]})
+        if not (spec["terms"] or spec["brands"] or spec["categories"]):
+            raise ValueError("Bitte mindestens einen Begriff, eine Marke oder eine Kategorie angeben.")
+        cfg = self.config
+        sources = list(cfg["sources"])
+        if index is None or index < 0 or index >= len(sources):
+            sources.append(spec)
+        else:
+            sources[index] = spec
+        changes = {"sources": sources}
+        if block_keys:           # automatische Suche übernommen: das Original nicht doppelt scannen
+            changes["auto_blocked"] = list(dict.fromkeys((cfg.get("auto_blocked") or []) + block_keys))[-300:]
+        self.update_config(changes)
+        for q in expand_spec(spec, "manuell"):
+            self.clocks.setdefault(q.key, SourceClock()).force = True
+        self._wake.set()
+        return self.sources_overview()
+
+    def delete_source(self, index: int) -> dict:
+        sources = list(self.config["sources"])
+        if 0 <= index < len(sources):
+            sources.pop(index)
+            self.update_config({"sources": sources})
+        return self.sources_overview()
+
+    def block_auto(self, keys: list[str] | None, clear: bool = False) -> dict:
+        blocked = [] if clear else list(dict.fromkeys((self.config.get("auto_blocked") or []) + (keys or [])))
+        self.update_config({"auto_blocked": blocked[-300:]})
+        return self.sources_overview()
+
     def adopt_filler(self, key: str) -> dict:
         f = self.explorer.fillers.get(key)
         if not f:
@@ -466,8 +561,8 @@ class RadarEngine(FeedEngine):
         rows = [r for r in rows if r["id"] not in known]
         cands = []
         for d in enrich(rows, Profile(), self.store.id_clock(), now):
-            if d["age_min"] > 30:
-                continue
+            if d["age_min"] > 30 or is_junk(d):
+                continue          # Gewinnspiele & Co. würden die Prognose verfälschen
             x = self._features(d)
             cands.append((self.model.predict(x), d, x))
         # Nur so viele, wie später auch geprüft werden können: die vielversprechendsten und
@@ -487,7 +582,7 @@ class RadarEngine(FeedEngine):
     def _resolve_observations(self, item_checks: bool):
         now = time.time()
         horizon = HORIZON_MIN * 60
-        budget = self.config.get("label_checks", 3) if item_checks else 0
+        budget = min(2, self.config.get("label_checks", 2)) if item_checks else 0
         to_check = []
         changed = False
         for o in self.store.open_observations():
@@ -538,7 +633,7 @@ class RadarEngine(FeedEngine):
         rows = [r for r in self.store.recent_sales(now - 3 * 3600)
                 if r["sold_state"] == "weg" and now - r["gone_at"] > 150]
         rows.sort(key=lambda r: -(r["favs"] or 0))
-        for r in rows[:2]:
+        for r in rows[:1]:
             det = self.client.fetch_item(r["url"])
             if det.gone:
                 self.store.set_sold_state(r["id"], "geloescht")
@@ -603,7 +698,8 @@ class RadarEngine(FeedEngine):
                 continue
             live.append(d)
         total = len(live)
-        live = apply_filters(live, {**filters, "max_age_h": max_age_h})
+        hide_kids = self.config.get("hide_kids", True)
+        live = apply_filters(live, {"hide_kids": hide_kids, **filters, "max_age_h": max_age_h})
         if filters.get("deals_only", True):
             # nur echte Gelegenheiten: deutlich unter Median oder sehr gefragt
             live = [d for d in live if d["deal"] >= 0.2 or d["p_fast"] >= 0.45 or d.get("top")]
@@ -618,6 +714,7 @@ class RadarEngine(FeedEngine):
         if filters.get("mark_seen"):
             self.store.record_impressions([d["id"] for d in page[:24]], now)
         # "Verpasst": gerade verkauft – zeigt, was schnell weggeht (und dass die Prognose stimmt)
+        sold = [d for d in sold if not (hide_kids and is_kids(d)) and not is_junk(d)]
         sold = [d for d in sold if d["personal"] > 0.1 or (d["discount_pct"] or 0) >= 15 or d["p_fast"] >= 0.4]
         sold.sort(key=lambda d: -(d.get("gone_at") or 0))
         return {"items": page, "matching": len(live), "tracked": total, "missed": sold[:12],
@@ -647,4 +744,6 @@ class RadarEngine(FeedEngine):
                 "enabled": self.config["enabled"], "last_error": self.current_error(),
                 "rate": self.status.get("rate", 0), "own": len(self.active_sources()[:30]),
                 "paused_for": max(0, round(self.pause_until - now)),
+                "budget_now": round(self.budget_now), "budget": self.config.get("scan_rate", 40),
+                "throttled_recently": now - self.last_throttle < 1800,
                 "fillers": len(self.explorer.fillers) if self.config.get("explore", True) else 0}

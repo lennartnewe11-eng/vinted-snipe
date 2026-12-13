@@ -145,6 +145,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, eng.pulse())
         elif u.path == "/api/v2/scan":
             self._run(eng.scan_overview)
+        elif u.path == "/api/v2/sources":
+            self._run(eng.sources_overview)
         elif u.path == "/api/meta":
             self._json(200, {"domains": {k: {"host": h, "currency": c} for k, (h, c) in DOMAINS.items()},
                              "conditions": list(CONDITIONS), "sorts": list(SORTS), "depths": DEPTHS})
@@ -227,6 +229,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.app.store.clear_events()
                 eng.invalidate_profile()
                 return {"ok": True}
+            self._run(run)
+        elif u.path == "/api/v2/sources/save":
+            def run():
+                b = self._body()
+                idx = b.get("index")
+                return eng.save_source(b.get("spec") or {}, None if idx is None else int(idx), b.get("block_keys"))
+            self._run(run)
+        elif u.path == "/api/v2/sources/delete":
+            self._run(lambda: eng.delete_source(int(self._body().get("index", -1))))
+        elif u.path == "/api/v2/sources/block":
+            def run():
+                b = self._body()
+                return eng.block_auto(b.get("keys"), clear=bool(b.get("clear")))
+            self._run(run)
+        elif u.path == "/api/v2/settings":
+            def run():
+                b = self._body()
+                eng.update_config({k: v for k, v in b.items() if k in eng.SETTING_KEYS})
+                return eng.sources_overview()
             self._run(run)
         elif u.path in ("/api/v2/scan/adopt", "/api/v2/scan/block"):
             def run():
