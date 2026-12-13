@@ -1,0 +1,203 @@
+import time
+import unittest
+
+from vinted_snipe.market import MarketEngine, build_segments
+from vinted_snipe.mstore import MarketStore
+from vinted_snipe.scraper import ItemDetails, Listing
+from vinted_snipe.valuation import MarketIndex, assess, brand_key, title_tokens
+
+CATS = [
+    {"id": 5, "title": "Herren", "path": "Herren", "depth": 0, "parent": None},
+    {"id": 1231, "title": "Schuhe", "path": "Herren › Schuhe", "depth": 1, "parent": 5},
+    {"id": 1242, "title": "Sneaker", "path": "Herren › Schuhe › Sneaker", "depth": 2, "parent": 1231},
+    {"id": 2050, "title": "Kleidung", "path": "Herren › Kleidung", "depth": 1, "parent": 5},
+    {"id": 85, "title": "Unterwäsche & Socken", "path": "Herren › Kleidung › Unterwäsche & Socken", "depth": 2,
+     "parent": 2050},
+    {"id": 2994, "title": "Elektronik", "path": "Elektronik", "depth": 0, "parent": None},
+    {"id": 3002, "title": "Videospiele & Konsolen", "path": "Elektronik › Videospiele & Konsolen", "depth": 1,
+     "parent": 2994},
+    {"id": 1193, "title": "Kinder", "path": "Kinder", "depth": 0, "parent": None},
+    {"id": 1195, "title": "Mädchen", "path": "Kinder › Mädchen", "depth": 1, "parent": 1193},
+]
+
+
+def L(i, price, title="Nike Dunk Low Panda", brand="Nike", cond="Sehr gut"):
+    return Listing(i, title, f"https://www.vinted.de/items/{i}", price, price + 0.7 + 0.05 * price, "EUR", brand,
+                   "42", cond, 0, False, False, "")
+
+
+def asks(n, brand, cat, title, price, cond="Sehr gut"):
+    return [(brand_key(brand), cat, cond, title, price + (i % 5)) for i in range(n)]
+
+
+class ValuationTest(unittest.TestCase):
+    def index(self, sales=()):
+        rows = (asks(30, "Nike", 1242, "Nike Dunk Low Panda", 90) + asks(30, "Nike", 1242, "Nike Air Force 1", 50)
+                + asks(30, "Nike", 1242, "Nike Revolution Laufschuh", 25) + asks(20, "", 1242, "Sneaker weiß", 15))
+        idx = MarketIndex({1242: "Herren › Schuhe"})
+        return idx.build(rows, list(sales), [], time.time())
+
+    def test_model_word_sets_the_price(self):
+        idx = self.index()
+        v = idx.value("Nike Dunk Low Retro", "Nike", 1242, "Sehr gut")
+        self.assertIn("dunk", v.level)
+        self.assertGreater(v.value, 60)
+        v2 = idx.value("Nike Revolution 5", "Nike", 1242, "Gut")
+        self.assertLess(v2.value, 30)
+
+    def test_profit_after_fees_and_shipping(self):
+        idx = self.index()
+        a = assess({"title": "Nike Dunk Low Panda 43", "brand": "Nike", "cat": 1242, "cond": "Sehr gut",
+                    "price": 40.0, "fee": 2.7}, idx, ship_in=4.5)
+        self.assertGreater(a["profit"], 20)
+        self.assertAlmostEqual(a["buy"], 47.2)
+        dear = assess({"title": "Nike Dunk Low Panda", "brand": "Nike", "cat": 1242, "cond": "Sehr gut",
+                       "price": 95.0, "fee": 5.45}, idx)
+        self.assertLess(dear["profit"], 0)
+        self.assertLess(dear["score"], 0)
+
+    def test_sales_beat_asking_prices(self):
+        sales = [{"brand_key": "nike", "cat": 1242, "cond": "Sehr gut", "title": "Nike Dunk Low", "price": 70.0,
+                  "hours": 3} for _ in range(6)]
+        v = self.index(sales).value("Nike Dunk Low", "Nike", 1242, "Sehr gut")
+        self.assertEqual(v.source, "verkauft")
+        self.assertAlmostEqual(v.value, 70.0)
+        self.assertEqual(v.p_fast, 1.0)
+
+    def test_suspicious_and_defect_items_are_damped(self):
+        idx = self.index()
+        cheap = assess({"title": "Nike Dunk Low Panda", "brand": "Nike", "cat": 1242, "cond": "Sehr gut",
+                        "price": 15.0, "fee": 1.45}, idx)
+        self.assertIn("Fälschungsrisiko", cheap["basis"]["flags"])
+        broken = assess({"title": "Nike Dunk Low defekt", "brand": "Nike", "cat": 1242, "cond": "Gut",
+                         "price": 40.0, "fee": 2.7}, idx)
+        self.assertIn("defekt/Fake-Hinweis im Titel", broken["basis"]["flags"])
+        ok = assess({"title": "Nike Dunk Low Panda", "brand": "Nike", "cat": 1242, "cond": "Gut",
+                     "price": 40.0, "fee": 2.7}, idx)
+        self.assertLess(broken["score"], ok["score"] * 0.2)
+
+    def test_generic_brand_is_less_certain(self):
+        idx = self.index()
+        v = idx.value("Sneaker weiß 42", "Keine Marke", 1242, "Sehr gut")
+        self.assertIn("ohne Marke", v.flags)
+        self.assertLess(v.conf, 0.5)
+        self.assertEqual(title_tokens("Pull Ralph Lauren taille M noir", "Ralph Lauren"), ["pull"])
+        self.assertIn("playstation4", title_tokens("Sony PlayStation 4 slim 500 GB", "PlayStation"))
+        self.assertIn("max90", title_tokens("Nike Air Max 90", "Nike"))
+
+
+class AccessoryTest(unittest.TestCase):
+    def test_accessory_is_not_valued_like_the_device(self):
+        rows = asks(30, "Apple", 3004, "Apple Watch Series 6 44mm", 120)
+        idx = MarketIndex({3004: "Elektronik › Wearables"}).build(rows, [], [], time.time())
+        band = assess({"title": "Sportarmband für Apple Watch", "brand": "Apple", "cat": 3004, "cond": "Neu",
+                       "price": 15.0, "fee": 1.45}, idx)
+        watch = assess({"title": "Apple Watch Series 6 44mm", "brand": "Apple", "cat": 3004, "cond": "Gut",
+                        "price": 70.0, "fee": 4.2}, idx)
+        self.assertIn("Zubehör?", band["basis"]["flags"])
+        self.assertLess(band["basis"]["conf"], watch["basis"]["conf"] * 0.5)
+
+
+class FakeClient:
+    def __init__(self):
+        self.lists: dict[str, list[Listing]] = {}
+        self.items: dict[int, ItemDetails] = {}
+        self.requests = 0
+
+    def fetch_page(self, q, page):
+        self.requests += 1
+        cat = q.extra_params["catalog[]"][0]
+        return self.lists.get(cat, [])[(page - 1) * 96: page * 96], {}
+
+    def fetch_item(self, url):
+        self.requests += 1
+        return self.items.get(int(url.rsplit("/", 1)[1]), ItemDetails())
+
+    def login_active(self):
+        return False
+
+
+class EngineTest(unittest.TestCase):
+    def engine(self):
+        store = MarketStore(":memory:")
+        fake = FakeClient()
+        eng = MarketEngine(store, fake, categories=lambda d: CATS)
+        eng.ensure_segments()
+        return eng, fake, store
+
+    def test_segments_cover_market_but_skip_kids_clothes_and_underwear(self):
+        labels = {s.label for s in build_segments(CATS)}
+        self.assertIn("Herren › Schuhe › Sneaker", labels)
+        self.assertIn("Elektronik › Videospiele & Konsolen", labels)
+        self.assertNotIn("Kinder › Mädchen", labels)
+        self.assertNotIn("Herren › Kleidung › Unterwäsche & Socken", labels)
+
+    def test_scan_value_detect_sale_and_rank(self):
+        eng, fake, store = self.engine()
+        seg = eng.segments["1242"]
+        base = [L(1000 + i, 85 + i % 10) for i in range(40)] + [L(2000 + i, 48, "Nike Air Force 1") for i in range(40)]
+        fake.lists["1242"] = base
+        eng.poll_segment(seg)
+        self.assertEqual(store.counts(time.time())["items"], 80)
+        eng.rebuild_index()
+        # neue Inserate: ein Schnäppchen und ein teures
+        deal, dear = L(3001, 45, "Nike Dunk Low Panda 43"), L(3002, 120, "Nike Dunk Low Panda 44")
+        fake.lists["1242"] = [deal, dear] + base
+        seg.last_poll = 0
+        eng.poll_segment(seg)
+        res = eng.deals({"max_age_h": 24})
+        ids = [d["id"] for d in res["items"]]
+        self.assertEqual(ids[0], 3001)
+        self.assertNotIn(3002, ids)                      # kein Gewinn
+        top = res["items"][0]
+        self.assertGreater(top["profit"], 15)
+        self.assertIn("dunk", top["basis"]["text"])
+        self.assertEqual(eng.verify[0], 3001)            # wird vor dem Anzeigen nachgeprüft
+        # das Schnäppchen ist beim nächsten Abruf weg -> Nachprüfung -> verkauft
+        fake.lists["1242"] = [L(3003, 60, "Nike Air Max 90")] + [dear] + base
+        eng.poll_segment(seg)
+        self.assertEqual(store.get(3001)["status"], "weg")
+        fake.items[3001] = ItemDetails(sold=True, can_buy=False, closed=True, price=45.0,
+                                       category_path=["Herren", "Schuhe", "Sneaker"])
+        eng.verify = []
+        eng.check_some()
+        self.assertEqual(store.get(3001)["status"], "verkauft")
+        sale = store.sales_since(0)[0]
+        self.assertEqual((sale["price"], sale["fast"]), (45.0, 1))
+        self.assertNotIn(3001, [d["id"] for d in eng.deals({"max_age_h": 24})["items"]])
+        # Index lernt aus dem Verkauf
+        eng.rebuild_index()
+        self.assertEqual(eng.index.n_sales, 1)
+
+    def test_title_shown_as_brand_counts_as_no_brand(self):
+        eng, fake, store = self.engine()
+        t = "Flauschige rote Hausschuhe Gr. 37"
+        fake.lists["1242"] = [L(5, 12, t, t)]
+        eng.poll_segment(eng.segments["1242"])
+        self.assertEqual(store.get(5)["brand_key"], "")
+
+    def test_scheduler_prefers_valuable_segments_and_respects_refresh(self):
+        eng, fake, store = self.engine()
+        now = time.time()
+        a, b = eng.segments["1242"], eng.segments["3002"]
+        for s in (a, b):
+            s.polls, s.last_poll = 20, now - 600
+        a.vpi, b.vpi = 0.5, 0.01
+        self.assertGreater(a.expected_gain(now, 40), b.expected_gain(now, 40))
+        a.last_poll = now - 30
+        self.assertLess(a.expected_gain(now, 40), 0)    # Vinted hat noch nichts Neues
+
+    def test_prune_keeps_sales(self):
+        eng, fake, store = self.engine()
+        old = time.time() - 10 * 86400
+        store.upsert([{"id": 1, "title": "x", "brand": "Nike", "brand_key": "nike", "seg": "1242", "cat": 1242,
+                       "size": "", "cond": "Gut", "price": 20.0, "fee": 1.7, "image": "", "favs": 0,
+                       "business": 0}], old)
+        store.record_check(store.get(1), ItemDetails(sold=True, can_buy=False, price=20.0), old + 3600)
+        store.prune(time.time(), 7)
+        self.assertIsNone(store.get(1))
+        self.assertEqual(len(store.sales_since(0)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

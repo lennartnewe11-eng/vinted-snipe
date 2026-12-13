@@ -470,6 +470,8 @@ class ItemDetails:
     can_buy: bool | None = None
     brand_id: str = ""
     category_path: list[str] = field(default_factory=list)
+    price: float | None = None     # aktueller (bei verkauften: letzter) Preis laut Inseratsseite
+    closed: bool = False           # nicht mehr kaufbar (verkauft, ausgeblendet oder reserviert)
 
 
 _OFFER_NUM_RE = re.compile(r"(\d+)\s*(?:\w+\s+){0,3}?(?:Angebot|offre|offer|oferta|offert|aanbod|ofert)", re.I)
@@ -555,6 +557,11 @@ def parse_item_html(html: str) -> ItemDetails:
             d.can_buy = cb.group(1) == "true"
     # Verkauft: Vinted zeigt dann den Baustein "buyer_item_status" und man kann nicht mehr kaufen
     d.sold = d.can_buy is False and not d.reserved and '"name":"buyer_item_status"' in text
+    m = re.search(r'"price":\{"amount":"([\d.]+)","currency_code":"\w+"\},"reservation"', text) \
+        or re.search(r'"price":\{"amount":"([\d.]+)","currency_code"', text)
+    if m:
+        d.price = float(m.group(1))
+    d.closed = '"is_closed":true' in text or d.can_buy is False
     m = re.search(r'"summary_brand","id":"(\d+)"', text)
     if m:
         d.brand_id = m.group(1)

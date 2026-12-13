@@ -12,6 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .feed import DEFAULT_CONFIG, DEPTHS, SORTS
+from .insights import overview
+from .market import MarketEngine
+from .mstore import MarketStore, market_db_path
 from .radar import RadarEngine
 from .scraper import CONDITIONS, DOMAINS, VintedError, query_from_vinted_url
 from .store import DEFAULT_DB, Store
@@ -25,8 +28,35 @@ class App:
         self.engine = RadarEngine(self.store, delay=delay)
         self._cat_lock = threading.Lock()
         self.jobs: dict[str, dict] = {}
+        # Version 3: Markt-Scanner (eigene Datenbank market.db). Er teilt sich den Vinted-Zugang
+        # mit dem alten Radar; es läuft immer nur einer von beiden, damit Vinted nicht bremst.
+        self.mstore = MarketStore(market_db_path(db_path))
+        self.market = MarketEngine(self.mstore, self.engine.client, categories=self.categories)
+        self.mode = self.mstore.get_setting("mode", "markt")
+        self._insights: tuple[float, dict] | None = None
         if start_feed:
+            self.set_mode(self.mode)
+
+    def set_mode(self, mode: str) -> dict:
+        if mode not in ("markt", "radar"):
+            raise ValueError("Unbekannter Modus")
+        self.mode = mode
+        self.mstore.set_setting("mode", mode)
+        if mode == "markt":
+            self.engine.stop()
+            self.market.start()
+        else:
+            self.market.stop()
             self.engine.start()
+        return {"mode": mode}
+
+    def insights(self) -> dict:
+        now = time.time()
+        if self._insights and now - self._insights[0] < 60:
+            return self._insights[1]
+        data = overview(self.mstore, self.market.segments, now)
+        self._insights = (now, data)
+        return data
 
     def start_search(self, spec: dict, depth: str) -> str:
         """Startet eine Suche im Hintergrund; Fortschritt über /api/search/status."""
@@ -129,8 +159,26 @@ class Handler(BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(u.query)
         g = lambda k, d="": (params.get(k) or [d])[0]
         eng = self.app.engine
-        if u.path in ("/", "/app.html"):
+        mk = self.app.market
+        if u.path in ("/", "/markt.html"):
+            self._send(200, (STATIC / "markt.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path in ("/radar", "/app.html"):
             self._send(200, (STATIC / "app.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path == "/api/v3/deals":
+            def run():
+                f = {k: g(k) for k in ("max_age_h", "min_profit", "min_roi", "max_buy", "min_conf", "sort")}
+                f["roots"] = [r for r in params.get("root", []) if r]
+                f["hide_risky"] = g("hide_risky", "1") in ("1", "true")
+                return mk.deals(f, limit=int(g("limit", "120")))
+            self._run(run)
+        elif u.path == "/api/v3/pulse":
+            self._run(lambda: {**mk.pulse(), "mode": self.app.mode})
+        elif u.path == "/api/v3/market":
+            self._run(self.app.insights)
+        elif u.path == "/api/v3/segments":
+            self._run(lambda: {"segments": mk.segment_table()})
+        elif u.path == "/api/v3/config":
+            self._json(200, {**mk.config, "mode": self.app.mode})
         elif u.path in ("/klassisch", "/index.html"):
             self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         elif u.path == "/api/v2/feed":
@@ -176,6 +224,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
         eng = self.app.engine
+        mk = self.app.market
+        if u.path == "/api/v3/config":
+            self._run(lambda: mk.update_config(self._body()))
+            return
+        if u.path == "/api/v3/mode":
+            self._run(lambda: self.app.set_mode(str(self._body().get("mode"))))
+            return
+        if u.path == "/api/v3/run":
+            for s in mk.segments.values():
+                s.last_poll = min(s.last_poll, time.time() - 300) if s.last_poll else 0
+            mk._wake.set()
+            self._json(200, {"ok": True})
+            return
         if u.path == "/api/search":
             def run():
                 body = self._body()
@@ -276,4 +337,5 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
         print("\nBeendet.")
     finally:
         Handler.app.engine.stop()
+        Handler.app.market.stop()
         httpd.server_close()

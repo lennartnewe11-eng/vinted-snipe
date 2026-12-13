@@ -485,7 +485,11 @@ class FeedEngine:
     # ---------- Hintergrund-Thread ----------
     def start(self):
         if self._thread and self._thread.is_alive():
-            return
+            if not self._stop.is_set():
+                return
+            self._wake.set()
+            self._thread.join(timeout=5)       # wurde gerade gestoppt: erst sauber beenden
+        self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="feed", daemon=True)
         self._thread.start()
 

@@ -1,10 +1,9 @@
 # Vinted Snipe
 
-Beobachtet Vinted dauerhaft und zeigt dir **gerade hochgeladene Inserate, die deutlich unter dem
-üblichen Preis liegen und wahrscheinlich innerhalb von Minuten verkauft sind**. Aus deinen Klicks,
-gemerkten Inseraten und (mit Login) Vinteds eigenen Empfehlungen lernt es, was dir gefällt.
-
-![Radar](docs/radar.png)
+**Version 3: Markt-Scanner.** Durchsucht ganz Vinted ohne gespeicherte Suchen nach den Inseraten
+mit dem **meisten Gewinn beim Weiterverkauf** – egal welche Kategorie oder welches Produkt. Alles,
+was er dabei sieht, wird gespeichert und ausgewertet: Verkaufspreise, Verkaufsquoten und
+Verkaufsdauer je Marke und Kategorie. Mit jedem erkannten Verkauf werden die Schätzungen genauer.
 
 ## Start
 
@@ -14,11 +13,76 @@ Benötigt nur Python 3.10 oder neuer, keine weiteren Pakete.
 python3 -m vinted_snipe
 ```
 
-Der Browser öffnet sich auf `http://localhost:8000/` mit dem **Radar**. Die bisherige Oberfläche
-(Suche, Gemerkt, Quellen & Profil) liegt unter `http://localhost:8000/klassisch`. Die Daten liegen
-in `~/.vinted-snipe/data.db`.
+Der Browser öffnet sich auf `http://localhost:8000/` mit dem Markt-Scanner. Die Daten liegen in
+`~/.vinted-snipe/` (`market.db` für den Markt, `data.db` für das alte Radar).
 
-## Radar (Startseite)
+## Markt-Scanner (Startseite)
+
+**Deals.** Inserate, die gerade zu haben sind, sortiert nach dem besten Deal. Jede Karte zeigt:
+
+* **Gewinn und Rendite:** Wiederverkaufswert minus Kaufpreis, Käuferschutz (0,70 € + 5 %) und
+  Versand. Beim Weiterverkauf auf Vinted zahlt der nächste Käufer Gebühr und Versand.
+* **Worauf die Schätzung beruht:** z. B. „Nike mit ‚dunk‘: 23 Verkäufe · Median 78 €“. Verglichen
+  wird so genau wie möglich (Marke + Kategorie + Modellwort, dann gröber). Als Wert gilt das
+  40-%-Quantil, also bewusst vorsichtig.
+* **Verkaufschance** (Anteil, der binnen einer Woche verkauft wird) und **Sicherheit** (wie viele
+  und wie einheitliche Vergleichsdaten es gibt).
+* Warnungen: **Fälschungsrisiko** (oft gefälschte Marke, auffällig billig), **defekt/Fake** im
+  Titel, **Zubehör?** (Hülle, Armband, Kabel … würden sonst wie das Gerät bewertet). Verdächtige
+  sind standardmäßig ausgeblendet.
+
+„Bester Deal“ = Gewinn × Sicherheit × Verkaufschance. Die obersten Deals werden vor dem Anzeigen
+auf Vinted nachgeprüft (✓ geprüft). Filter: Zeitraum, Gewinn ab, Kaufpreis bis, Rendite ab,
+Sicherheit, Bereich.
+
+**Markt.** Was die gesammelten Daten zeigen: neue Inserate und erkannte Verkäufe pro Stunde,
+Marken mit den meisten Verkäufen (Verkaufspreis, Angebotspreis, wie viel davon tatsächlich
+bezahlt wird, wie viele am ersten Tag weggehen, Verkaufsquote), Bereiche und was aus den besten
+Deals wurde.
+
+**Bereiche.** Der Scanner teilt Vinted in rund 135 Bereiche (z. B. „Herren › Schuhe › Sneaker“,
+„Elektronik › Videospiele & Konsolen“). Kinderkleidung, Unterwäsche und Ähnliches bleiben außen
+vor. Einzelne Bereiche kannst du auslassen.
+
+**Einstellungen.** Mindestpreis (Standard 10 €), Höchstpreis als Budget pro Kauf (filtert schon bei
+Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
+
+### Wie er sucht
+
+* Auf vinted.de erscheinen über 450 neue Inserate pro Minute (gemessen), Vinted liefert pro
+  Abfrage nur alle ~2 Minuten Neues und bremst ab etwa 35 Anfragen pro Minute. Alles zu sehen ist
+  deshalb unmöglich.
+* Der Scanner lernt je Bereich, wie viel Gewinn ein Abruf bringt, und fragt ergiebige Bereiche öfter
+  ab (mit einer Seite mehr, wenn dort alles neu ist). Neue Bereiche bekommen erst einmal eine Chance,
+  und jeder kommt mindestens stündlich dran, damit die Marktdaten vollständig bleiben.
+* Bremst Vinted, pausiert der Scanner und senkt das Tempo von selbst.
+
+### Wie er den Markt lernt
+
+* Jedes gesehene Inserat wird gespeichert (Marke, Kategorie, Zustand, Größe, Preis).
+* **Verkäufe erkennen:** Verschwindet ein Inserat kurz nach dem Einstellen aus der Liste, wird seine
+  Seite geprüft: verkauft (mit Preis) oder gelöscht. Deals werden nach 45 Minuten nachgeprüft, die
+  übrigen in einer Stichprobe nach 6 Std., 1, 3 und 7 Tagen. Daraus kommen Verkaufspreise,
+  Verkaufsdauer und Verkaufsquoten.
+* **Angebot vs. Verkauf:** Solange es wenige Verkäufe gibt, schätzt das Tool aus Angebotspreisen und
+  rechnet sie mit dem gelernten Verhältnis Verkaufspreis : Angebotspreis herunter (anfangs 85 %).
+* Inserate werden nach der Speicherdauer gelöscht (Standard 3 Tage). Gemessen: rund 500 neue
+  Inserate pro Minute, also gut 700.000 am Tag. Bild und Begründung werden nur bei möglichen Deals
+  gespeichert. Gemessen: knapp 400 Byte pro Inserat, also etwa 300 MB pro Tag und knapp 1 GB bei
+  3 Tagen. Wer weniger Platz hat, stellt unter Einstellungen 1–2 Tage ein. Verkäufe,
+  Prüfergebnisse und Tageszahlen bleiben dauerhaft (wenige MB).
+
+**Wichtig:** Die Schätzungen sind am Anfang grob. Lass den Scanner möglichst lange laufen – nach
+ein paar Tagen gibt es Verkaufsquoten, nach ein bis zwei Wochen genug Verkäufe für viele Marken.
+Prüf vor dem Kauf trotzdem Fotos, Größe und Echtheit.
+
+## Version 2: Radar (alt)
+
+Das Radar mit eigenen Suchen liegt weiter unter `http://localhost:8000/radar`, die klassische
+Oberfläche unter `/klassisch`. Es läuft immer nur ein Scanner gleichzeitig; umschalten kannst du
+unter Einstellungen → Scanner. Der Stand von Version 2 ist der Commit `2240815`.
+
+### Radar
 
 Das Radar ist der Feed in Version 2. Ziel: schneller und treffsicherer sein als Vinteds eigene
 Suche.

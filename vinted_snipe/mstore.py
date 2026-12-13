@@ -1,0 +1,359 @@
+"""Marktdaten: jedes gesehene Inserat, jede Nachprüfung, jeder erkannte Verkauf.
+
+Eigene Datei (``market.db`` neben ``data.db``), damit das alte Radar unberührt bleibt.
+
+* ``items``  – alle gesehenen Inserate (kompakt, nach einigen Tagen gelöscht, sofern nicht verkauft)
+* ``sales``  – bestätigte Verkäufe mit Preis und Zeit bis zum Verkauf (bleiben dauerhaft)
+* ``checks`` – Ergebnis jeder Nachprüfung (verkauft ja/nein nach x Stunden) für Verkaufsquoten
+* ``daily``  – Tageszahlen je Marke und Kategorie, damit Trends auch nach dem Löschen bleiben
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+    id          INTEGER PRIMARY KEY,
+    title       TEXT NOT NULL,
+    brand       TEXT,
+    brand_key   TEXT,
+    seg         TEXT,               -- Scan-Bereich (Kategorie-ID)
+    cat         INTEGER,            -- Kategorie-ID des Bereichs
+    cat_path    TEXT,               -- genaue Kategorie (aus der Inseratsseite, falls geprüft)
+    size        TEXT,
+    cond        TEXT,
+    price       REAL NOT NULL,
+    price_first REAL NOT NULL,
+    fee         REAL,
+    image       TEXT,
+    favs        INTEGER DEFAULT 0,
+    business    INTEGER DEFAULT 0,
+    first_seen  REAL NOT NULL,
+    last_seen   REAL NOT NULL,
+    status      TEXT DEFAULT 'aktiv',  -- aktiv | weg (aus der Liste verschwunden) | verkauft | entfernt
+    gone_at     REAL,
+    check_due   REAL,                  -- geplante Nachprüfung (Stichprobe für Verkaufsquoten)
+    checked_at  REAL,
+    value       REAL,                  -- geschätzter Wiederverkaufswert
+    profit      REAL,
+    score       REAL,
+    basis       TEXT,                  -- JSON: worauf die Schätzung beruht
+    scored_at   REAL
+);
+CREATE INDEX IF NOT EXISTS items_score ON items(status, score);
+CREATE INDEX IF NOT EXISTS items_seen ON items(first_seen);
+CREATE INDEX IF NOT EXISTS items_check ON items(check_due);
+CREATE INDEX IF NOT EXISTS items_group ON items(brand_key, cat);
+
+CREATE TABLE IF NOT EXISTS sales (
+    id          INTEGER PRIMARY KEY,
+    ts          REAL NOT NULL,         -- geschätzter Verkaufszeitpunkt
+    title       TEXT,
+    brand       TEXT,
+    brand_key   TEXT,
+    cat         INTEGER,
+    cat_path    TEXT,
+    size        TEXT,
+    cond        TEXT,
+    price       REAL NOT NULL,         -- Verkaufspreis (letzter Preis)
+    list_price  REAL,                  -- Preis beim Einstellen
+    hours       REAL,                  -- Stunden vom ersten Sehen bis (spätestens) zum Verkauf
+    fast        INTEGER DEFAULT 0      -- verschwand schon beim nächsten Abruf aus der Liste
+);
+CREATE INDEX IF NOT EXISTS sales_group ON sales(brand_key, cat);
+CREATE INDEX IF NOT EXISTS sales_ts ON sales(ts);
+
+CREATE TABLE IF NOT EXISTS checks (
+    item_id   INTEGER NOT NULL,
+    ts        REAL NOT NULL,
+    age_h     REAL NOT NULL,
+    brand_key TEXT,
+    cat       INTEGER,
+    price     REAL,
+    sold      INTEGER NOT NULL        -- 1 verkauft, 0 noch zu haben, -1 gelöscht/ausgeblendet
+);
+CREATE INDEX IF NOT EXISTS checks_group ON checks(brand_key, cat);
+
+CREATE TABLE IF NOT EXISTS daily (
+    day       TEXT NOT NULL,
+    brand_key TEXT NOT NULL,
+    cat       INTEGER NOT NULL,
+    listed    INTEGER DEFAULT 0,
+    med_price REAL,
+    PRIMARY KEY (day, brand_key, cat)
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    seg  TEXT PRIMARY KEY,
+    ts   REAL NOT NULL,
+    ids  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def market_db_path(main_db) -> Path:
+    p = Path(main_db)
+    return p.with_name("market.db") if str(main_db) != ":memory:" else Path(":memory:")
+
+
+class MarketStore:
+    def __init__(self, path):
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL" if self.path != ":memory:" else "PRAGMA journal_mode=MEMORY")
+        self._db.execute("PRAGMA synchronous=NORMAL")
+        self.lock = threading.RLock()
+        with self.lock:
+            self._db.executescript(SCHEMA)
+
+    # ---------- Einstellungen ----------
+    def get_setting(self, key, default=None):
+        with self.lock:
+            r = self._db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(r[0]) if r else default
+
+    def set_setting(self, key, value) -> None:
+        with self.lock:
+            self._db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+
+    # ---------- Inserate ----------
+    def upsert(self, rows: list[dict], now: float) -> list[int]:
+        """Neue Inserate anlegen, bekannte auffrischen. Gibt die IDs der neuen zurück."""
+        if not rows:
+            return []
+        with self.lock:
+            ids = [r["id"] for r in rows]
+            known = {r[0]: r for r in self._db.execute(
+                f"SELECT id, price, status FROM items WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            new = []
+            self._db.execute("BEGIN")
+            try:
+                for r in rows:
+                    k = known.get(r["id"])
+                    if k is None:
+                        self._db.execute(
+                            "INSERT INTO items (id,title,brand,brand_key,seg,cat,size,cond,price,price_first,fee,"
+                            "image,favs,business,first_seen,last_seen,check_due) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (r["id"], r["title"], r["brand"], r["brand_key"], r["seg"], r["cat"], r["size"],
+                             r["cond"], r["price"], r["price"], r["fee"], r["image"], r["favs"], r["business"],
+                             now, now, r.get("check_due")))
+                        new.append(r["id"])
+                    else:
+                        # wieder gesehen: noch zu haben (eine "weg"-Markierung war falsch)
+                        self._db.execute(
+                            "UPDATE items SET last_seen=?, price=?, favs=?, "
+                            "status=CASE WHEN status='weg' THEN 'aktiv' ELSE status END WHERE id=?",
+                            (now, r["price"], r["favs"], r["id"]))
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+        return new
+
+    def set_scores(self, scores: list[tuple]) -> None:
+        """(value, profit, score, basis_json, now, id)"""
+        if not scores:
+            return
+        with self.lock:
+            # Platz sparen: Begründung und Bild nur bei Inseraten mit (fast) Gewinn behalten
+            self._db.executemany(
+                "UPDATE items SET value=?1, profit=?2, score=?3, basis=CASE WHEN ?2 > 0 THEN ?4 END, scored_at=?5, "
+                "image=CASE WHEN ?2 > -15 THEN image END WHERE id=?6", scores)
+
+    def drop_images(self, ids: list[int]) -> None:
+        if not ids:
+            return
+        with self.lock:
+            self._db.execute(f"UPDATE items SET image=NULL WHERE id IN ({','.join('?' * len(ids))})", ids)
+
+    def mark_gone(self, ids: list[int], now: float) -> list[int]:
+        if not ids:
+            return []
+        with self.lock:
+            q = f"UPDATE items SET status='weg', gone_at=? WHERE status='aktiv' AND id IN ({','.join('?' * len(ids))})"
+            n = self._db.execute(q, (now, *ids)).rowcount
+        return ids if n else []
+
+    def get(self, item_id: int) -> dict | None:
+        with self.lock:
+            r = self._db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        return dict(r) if r else None
+
+    def record_check(self, item: dict, d, now: float, fast: bool = False) -> str:
+        """Ergebnis einer Nachprüfung speichern. Gibt den neuen Status zurück."""
+        age_h = (now - item["first_seen"]) / 3600
+        if d.gone:
+            status, sold = "entfernt", -1
+        elif d.sold:
+            status, sold = "verkauft", 1
+        elif d.closed or d.reserved:
+            status, sold = ("aktiv", 0) if d.reserved else ("entfernt", -1)
+        else:
+            status, sold = "aktiv", 0
+        price = d.price if d.price else item["price"]
+        cat_path = " › ".join(d.category_path) if d.category_path else item.get("cat_path")
+        with self.lock:
+            self._db.execute(
+                "UPDATE items SET status=?, checked_at=?, check_due=NULL, price=?, cat_path=COALESCE(?, cat_path), "
+                "favs=COALESCE(?, favs) WHERE id=?",
+                (status, now, price, cat_path, d.favourites, item["id"]))
+            self._db.execute("INSERT INTO checks VALUES (?,?,?,?,?,?,?)",
+                             (item["id"], now, age_h, item["brand_key"], item["cat"], price, sold))
+            if sold == 1:
+                # Verkauft irgendwann zwischen "zuletzt gesehen" und jetzt
+                last = item.get("gone_at") or item["last_seen"]
+                ts = (min(last, now) + now) / 2 if not fast else last
+                hours = max(0.0, (ts - item["first_seen"]) / 3600)
+                self._db.execute(
+                    "INSERT OR REPLACE INTO sales VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (item["id"], ts, item["title"], item["brand"], item["brand_key"], item["cat"], cat_path,
+                     item["size"], item["cond"], price, item["price_first"], hours, 1 if fast else 0))
+        return status
+
+    def due_checks(self, now: float, limit: int = 20) -> list[dict]:
+        """Was als Nächstes nachgeprüft werden sollte: erst Verschwundene, dann fällige Stichproben."""
+        with self.lock:
+            gone = self._db.execute(
+                "SELECT * FROM items WHERE status='weg' AND checked_at IS NULL ORDER BY COALESCE(value,0) DESC, "
+                "gone_at DESC LIMIT ?", (limit,)).fetchall()
+            out = [dict(r) for r in gone]
+            if len(out) < limit:
+                rows = self._db.execute(
+                    "SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? AND status='aktiv' "
+                    "ORDER BY check_due LIMIT ?", (now, limit - len(out))).fetchall()
+                out += [dict(r) for r in rows]
+        return out
+
+    def schedule_check(self, ids: list[int], at: float) -> None:
+        """Nachprüfung vorziehen (z. B. für Deals: Wie schnell sind gute Angebote weg?)."""
+        if not ids:
+            return
+        with self.lock:
+            self._db.execute(
+                f"UPDATE items SET check_due=? WHERE checked_at IS NULL AND (check_due IS NULL OR check_due > ?) "
+                f"AND id IN ({','.join('?' * len(ids))})", (at, at, *ids))
+
+    def has_due(self, now: float) -> bool:
+        with self.lock:
+            return bool(self._db.execute(
+                "SELECT 1 FROM items WHERE (status='weg' AND checked_at IS NULL) OR "
+                "(check_due IS NOT NULL AND check_due <= ? AND status='aktiv') LIMIT 1", (now,)).fetchone())
+
+    def expire_checks(self, now: float, max_late_h: float = 12) -> int:
+        """Stichproben, die wir nicht rechtzeitig geschafft haben, verfallen lassen."""
+        with self.lock:
+            return self._db.execute("UPDATE items SET check_due=NULL WHERE check_due < ?",
+                                    (now - max_late_h * 3600,)).rowcount
+
+    def top(self, since: float, limit: int = 600, min_profit: float = -1e9) -> list[dict]:
+        with self.lock:
+            rows = self._db.execute(
+                "SELECT * FROM items WHERE status IN ('aktiv','weg') AND first_seen >= ? AND score IS NOT NULL "
+                "AND profit >= ? ORDER BY score DESC LIMIT ?", (since, min_profit, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def to_rescore(self, since: float, older_than: float, limit: int = 3000) -> list[dict]:
+        with self.lock:
+            rows = self._db.execute(
+                "SELECT * FROM items WHERE status='aktiv' AND first_seen >= ? AND (scored_at IS NULL OR scored_at < ?) "
+                "ORDER BY first_seen DESC LIMIT ?", (since, older_than, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- Grundlage für die Bewertung ----------
+    def asks(self, since: float, limit: int = 300000) -> list[tuple]:
+        """(brand_key, cat, cond, title, price) der zuletzt gesehenen Inserate."""
+        with self.lock:
+            return self._db.execute(
+                "SELECT brand_key, cat, cond, title, price_first FROM items WHERE first_seen >= ? "
+                "ORDER BY first_seen DESC LIMIT ?", (since, limit)).fetchall()
+
+    def sales_since(self, since: float) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM sales WHERE ts >= ?", (since,))]
+
+    def checks_since(self, since: float) -> list[tuple]:
+        with self.lock:
+            return self._db.execute("SELECT brand_key, cat, age_h, sold FROM checks WHERE ts >= ?",
+                                    (since,)).fetchall()
+
+    # ---------- Momentaufnahmen je Bereich (für "aus der Liste verschwunden") ----------
+    def get_snapshot(self, seg: str) -> tuple[float, list[int]]:
+        with self.lock:
+            r = self._db.execute("SELECT ts, ids FROM snapshots WHERE seg=?", (seg,)).fetchone()
+        return (r[0], json.loads(r[1])) if r else (0.0, [])
+
+    def put_snapshot(self, seg: str, ids: list[int], now: float) -> None:
+        with self.lock:
+            self._db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?)", (seg, now, json.dumps(ids)))
+
+    # ---------- Aufräumen und Tageszahlen ----------
+    def roll_daily(self, now: float) -> None:
+        """Tageszahlen der vergangenen Tage festschreiben (bevor Inserate gelöscht werden)."""
+        with self.lock:
+            done = self.get_setting("daily_done", "")
+            rows = self._db.execute(
+                "SELECT date(first_seen,'unixepoch','localtime') d, brand_key, cat, price_first FROM items "
+                "WHERE date(first_seen,'unixepoch','localtime') > ? AND date(first_seen,'unixepoch','localtime') < "
+                "date(?,'unixepoch','localtime')", (done, now)).fetchall()
+            groups: dict[tuple, list[float]] = {}
+            for d, b, c, p in rows:
+                groups.setdefault((d, b or "", c or 0), []).append(p)
+            for (d, b, c), ps in groups.items():
+                ps.sort()
+                self._db.execute("INSERT OR REPLACE INTO daily VALUES (?,?,?,?,?)", (d, b, c, len(ps), ps[len(ps) // 2]))
+            last = max((k[0] for k in groups), default=done)
+            if last and last != done:
+                self.set_setting("daily_done", last)
+
+    def prune(self, now: float, keep_days: float) -> int:
+        """Alte Inserate löschen (Verkäufe und Prüfergebnisse bleiben in sales/checks)."""
+        self.roll_daily(now)
+        with self.lock:
+            n = self._db.execute("DELETE FROM items WHERE first_seen < ?", (now - keep_days * 86400,)).rowcount
+            self._db.execute("DELETE FROM checks WHERE ts < ?", (now - 120 * 86400,))
+        return n
+
+    def size_mb(self) -> float:
+        if self.path == ":memory:":
+            return 0.0
+        total = 0
+        for suffix in ("", "-wal"):
+            try:
+                total += os.path.getsize(self.path + suffix)
+            except OSError:
+                pass
+        return round(total / 1e6, 1)
+
+    # ---------- Kennzahlen ----------
+    def counts(self, now: float) -> dict:
+        with self.lock:
+            q = lambda sql, *a: self._db.execute(sql, a).fetchone()[0]
+            return {
+                "items": q("SELECT COUNT(*) FROM items"),
+                "items_24h": q("SELECT COUNT(*) FROM items WHERE first_seen >= ?", now - 86400),
+                "active": q("SELECT COUNT(*) FROM items WHERE status='aktiv'"),
+                "sales": q("SELECT COUNT(*) FROM sales"),
+                "sales_24h": q("SELECT COUNT(*) FROM sales WHERE ts >= ?", now - 86400),
+                "checks": q("SELECT COUNT(*) FROM checks"),
+                "gone_unchecked": q("SELECT COUNT(*) FROM items WHERE status='weg' AND checked_at IS NULL"),
+                "first": q("SELECT MIN(first_seen) FROM items"),
+            }
+
+    def query(self, sql: str, *args) -> list[sqlite3.Row]:
+        with self.lock:
+            return self._db.execute(sql, args).fetchall()

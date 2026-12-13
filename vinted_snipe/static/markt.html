@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vinted Snipe · Markt</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f5f6f7; --surface-1: #ffffff; --surface-2: #f0f2f4; --border: #e0e3e7; --grid: #eceef1;
+  --text-primary: #191919; --text-secondary: #666666;
+  --accent: #257de0; --muted: #b9c3cf;
+  --series-1: #257de0; --series-2: #f47230;
+  --good: #0aac23; --good-ink: #067a18; --good-bg: #e7f7ea;
+  --warning-ink: #8a5a00; --warning-bg: #fff5dc;
+  --bad-ink: #a32526;
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111111; --surface-1: #191919; --surface-2: #232323; --border: #2f2f2f; --grid: #262626;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --muted: #4a5360;
+    --series-1: #338ced; --series-2: #e76624;
+    --good-ink: #4fd364; --good-bg: #133018; --warning-ink: #fbb315; --warning-bg: #3a2c0b; --bad-ink: #f08a8b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: inherit; }
+header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--border); }
+.hwrap { max-width: 1440px; margin: 0 auto; padding: 10px 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
+h1 small { font-weight: 500; color: var(--text-secondary); font-size: 13px; margin-left: 4px; }
+nav { display: flex; gap: 2px; }
+nav a { text-decoration: none; color: var(--text-secondary); padding: 6px 11px; border-radius: 8px; cursor: pointer; }
+nav a.on { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
+nav a.old { font-size: 12px; }
+.live { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-secondary); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.dot.on { background: var(--good); }
+.dot.busy { background: var(--accent); animation: blink 1s infinite; }
+.dot.warn { background: #fbb315; }
+.dot.err { background: #dc3c3d; }
+@keyframes blink { 50% { opacity: .35; } }
+button { font: inherit; cursor: pointer; }
+.btn { font-weight: 600; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+main { max-width: 1440px; margin: 0 auto; padding: 14px 24px 60px; }
+.view { display: none; }
+.view.on { display: block; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
+.seg { display: inline-flex; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 6px 11px; color: var(--text-secondary); }
+.seg button.on { background: var(--accent); color: #fff; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none; }
+label.f { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+select, input[type=number] { font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; }
+input[type=number] { width: 78px; }
+.small { font-size: 12px; color: var(--text-secondary); }
+.note { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 12px; font-size: 13px; color: var(--text-secondary); }
+.note b { color: var(--text-primary); }
+.error { background: #fdeaea; color: #8f1d1e; border: 1px solid #f3b9b9; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; display: none; }
+@media (prefers-color-scheme: dark) { .error { background: #3a1414; color: #f6b5b5; border-color: #5a2020; } }
+
+/* Deals */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }
+.card.fresh { animation: pop .6s ease-out; }
+@keyframes pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+.card a.open { text-decoration: none; display: flex; flex-direction: column; flex: 1; }
+.img { position: relative; aspect-ratio: 4/5; background: var(--surface-2); }
+.img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.badges { position: absolute; left: 6px; top: 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,.92); color: #191919; }
+.badge.new { background: var(--accent); color: #fff; }
+.badge.ok { background: var(--good-bg); color: var(--good-ink); }
+.badge.warn { background: var(--warning-bg); color: var(--warning-ink); }
+.hide { position: absolute; right: 6px; top: 6px; width: 28px; height: 28px; border-radius: 50%; border: 0; background: rgba(255,255,255,.92); color: #191919; font-size: 14px; }
+.body { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 3px; }
+.profit { display: flex; align-items: baseline; gap: 8px; }
+.profit b { font-size: 20px; color: var(--good-ink); letter-spacing: -.01em; }
+.profit span { font-size: 12px; color: var(--text-secondary); }
+.calc { font-size: 12px; color: var(--text-secondary); }
+.calc b { color: var(--text-primary); font-weight: 600; }
+.title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.sub { font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.why { font-size: 12px; color: var(--text-secondary); border-top: 1px solid var(--border); padding-top: 5px; margin-top: 4px; }
+.conf { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-secondary); }
+.meter { flex: 1; height: 5px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.empty { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px; text-align: center; color: var(--text-secondary); }
+.empty h2 { margin: 0 0 6px; font-size: 18px; color: var(--text-primary); }
+
+/* Markt */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+.tile .k { font-size: 12px; color: var(--text-secondary); }
+.tile .v { font-size: 24px; font-weight: 650; letter-spacing: -.02em; margin-top: 2px; }
+.tile .s { font-size: 12px; color: var(--text-secondary); }
+.panels { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
+@media (max-width: 900px) { .panels { grid-template-columns: 1fr; } }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; position: relative; }
+.panel h3 { font-size: 13px; margin: 0 0 2px; }
+.panel .small { margin-bottom: 8px; }
+.chart svg { display: block; width: 100%; height: 170px; overflow: visible; }
+.chart .ax { font-size: 10px; fill: var(--text-secondary); }
+.chart .gl { stroke: var(--grid); stroke-width: 1; }
+.chart .hit { fill: transparent; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.15); display: none; white-space: nowrap; z-index: 5; }
+.tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.t th { font-weight: 500; color: var(--text-secondary); font-size: 12px; text-align: left; padding: 6px 10px 6px 0; }
+table.t td { border-top: 1px solid var(--border); padding: 6px 10px 6px 0; vertical-align: top; }
+table.t .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+h2.sec { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary); margin: 18px 0 8px; font-weight: 600; }
+.pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
+.pill.sold { background: var(--good-bg); color: var(--good-ink); }
+.mini-btn { border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
+
+/* Einstellungen */
+.form { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 18px; max-width: 820px; }
+.form .row { display: grid; grid-template-columns: 240px 1fr; gap: 6px 14px; align-items: start; padding: 10px 0; border-top: 1px solid var(--border); }
+.form .row:first-child { border-top: 0; }
+.form .row > div:first-child { font-weight: 600; font-size: 13px; padding-top: 6px; }
+@media (max-width: 640px) { .hwrap, main { padding-left: 12px; padding-right: 12px; } .grid { grid-template-columns: repeat(2, 1fr); gap: 8px; } .form .row { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header><div class="hwrap">
+  <h1>Vinted Snipe <small>Markt</small></h1>
+  <nav id="nav">
+    <a data-v="deals" class="on">Deals</a>
+    <a data-v="markt">Markt</a>
+    <a data-v="bereiche">Bereiche</a>
+    <a data-v="einst">Einstellungen</a>
+    <a class="old" href="/radar" title="Version 2: Radar mit eigenen Suchen">Radar (alt)</a>
+  </nav>
+  <div class="live"><span id="pulse"><span class="dot"></span>verbinde …</span>
+    <button class="btn primary" id="refresh">↻ Aktualisieren</button></div>
+</div></header>
+<main>
+  <div class="error" id="err"></div>
+
+  <section class="view on" id="v-deals">
+    <div class="bar">
+      <div class="seg" id="age">
+        <button data-h="1">1 Std.</button><button data-h="6">6 Std.</button><button data-h="24" class="on">24 Std.</button><button data-h="72">3 Tage</button>
+      </div>
+      <label class="f">Sortieren <select id="sort">
+        <option value="score">Bester Deal (Gewinn × Sicherheit × Verkaufschance)</option>
+        <option value="profit">Höchster Gewinn</option>
+        <option value="roi">Höchste Rendite</option>
+        <option value="new">Neueste</option>
+      </select></label>
+      <label class="f">Gewinn ab <input type="number" id="minProfit" value="10" min="0" step="5"> €</label>
+      <label class="f">Kaufpreis bis <input type="number" id="maxBuy" placeholder="egal" min="0" step="10"> €</label>
+      <label class="f">Rendite ab <input type="number" id="minRoi" placeholder="egal" min="0" step="10"> %</label>
+      <label class="f">Sicherheit <select id="minConf">
+        <option value="0">alle</option><option value="0.25" selected>mittel</option><option value="0.5">hoch</option>
+      </select></label>
+      <label class="f">Bereich <select id="root"><option value="">alle</option></select></label>
+      <label class="check"><input type="checkbox" id="hideRisky" checked> Fälschungs-/Defekt-Verdacht ausblenden</label>
+    </div>
+    <div class="note" id="learn" style="display:none"></div>
+    <div class="small" id="dealSummary" style="margin-bottom:10px"></div>
+    <div class="grid" id="deals"></div>
+  </section>
+
+  <section class="view" id="v-markt">
+    <div class="tiles" id="tiles"></div>
+    <div class="panels">
+      <div class="panel chart" id="chNew"><h3>Neue Inserate pro Stunde</h3><div class="small">vom Scanner gesehen, letzte 48 Std.</div><div class="tip"></div></div>
+      <div class="panel chart" id="chSold"><h3>Erkannte Verkäufe pro Stunde</h3><div class="small">auf der Inseratsseite bestätigt, letzte 48 Std.</div><div class="tip"></div></div>
+    </div>
+    <h2 class="sec">Marken mit den meisten Verkäufen (30 Tage)</h2>
+    <div class="panel"><div id="brands"></div></div>
+    <h2 class="sec">Bereiche</h2>
+    <div class="panel"><div id="cats"></div></div>
+    <h2 class="sec">Was aus den besten Deals wurde (7 Tage)</h2>
+    <div class="panel"><div id="best"></div></div>
+    <div class="note" style="margin-top:16px">
+      <b>So entstehen die Daten.</b> Der Scanner speichert jedes Inserat, das er sieht. Verschwindet eins kurz nach dem Einstellen aus der „Neueste“-Liste, prüft er die Inseratsseite: verkauft (mit Preis) oder gelöscht. Zusätzlich wird eine Zufallsstichprobe nach 6 Std., 1, 3 und 7 Tagen nachgeprüft – daraus kommen die Verkaufsquoten. Verkäufe bleiben dauerhaft gespeichert, einzelne Inserate so lange wie unter Einstellungen festgelegt.
+    </div>
+  </section>
+
+  <section class="view" id="v-bereiche">
+    <div class="note">Der Scanner teilt Vinted in diese Bereiche. Vinted liefert pro Bereich nur etwa alle 2 Minuten Neues und das Tempo ist begrenzt – deshalb fragt er die Bereiche öfter ab, in denen er gewinnbringende Inserate findet („Wert pro Inserat“). Jeder Bereich kommt trotzdem mindestens einmal pro Stunde dran, damit die Marktdaten vollständig bleiben. Mit „Auslassen“ nimmst du einen Bereich ganz heraus.</div>
+    <div class="panel"><div id="segs"></div></div>
+  </section>
+
+  <section class="view" id="v-einst">
+    <div class="form" id="form"></div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const eur = v => v == null ? '–' : v.toLocaleString('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: v >= 100 ? 0 : 2 });
+const num = v => v == null ? '–' : Math.round(v).toLocaleString('de-DE');
+const pct = v => v == null ? '–' : Math.round(v * 100) + ' %';
+const ago = ts => { if (!ts) return '–'; const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? `vor ${Math.round(s)} s` : s < 5400 ? `vor ${Math.round(s / 60)} Min.` : s < 172800 ? `vor ${Math.round(s / 3600)} Std.` : `vor ${Math.round(s / 86400)} Tagen`; };
+const ageMin = m => m < 60 ? `vor ${Math.round(m)} Min.` : m < 2880 ? `vor ${Math.round(m / 60)} Std.` : `vor ${Math.round(m / 1440)} Tagen`;
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+function showErr(e) { const el = $('#err'); if (!e) { el.style.display = 'none'; return; } el.textContent = String(e.message || e); el.style.display = 'block'; }
+
+// ---------- Navigation ----------
+let view = 'deals';
+function go(v) {
+  view = v;
+  document.querySelectorAll('#nav a[data-v]').forEach(a => a.classList.toggle('on', a.dataset.v === v));
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
+  ({ deals: loadDeals, markt: loadMarket, bereiche: loadSegs, einst: loadSettings })[v]();
+}
+document.querySelectorAll('#nav a[data-v]').forEach(a => a.addEventListener('click', () => go(a.dataset.v)));
+
+// ---------- Status ----------
+let pulse = {};
+async function loadPulse() {
+  try {
+    pulse = await api('/api/v3/pulse');
+    let dot = 'on', txt;
+    if (pulse.mode !== 'markt') { dot = ''; txt = 'Markt-Scanner aus – das alte Radar läuft'; }
+    else if (pulse.paused_for) { dot = 'warn'; txt = `Kurze Pause (${pulse.paused_for} s), Vinted bremst`; }
+    else if (pulse.last_error) { dot = 'warn'; txt = 'Hinweis: ' + pulse.last_error; }
+    else { dot = pulse.phase === 'scannt Vinted' ? 'busy' : 'on'; txt = `${pulse.segments} Bereiche · ${pulse.rate}/${pulse.budget} Anfragen/Min.`; }
+    $('#pulse').innerHTML = `<span class="dot ${dot}"></span>${esc(txt)} · <b>${num(pulse.new_hour)}</b> neue Inserate/Std. · <b>${num(pulse.sales)}</b> Verkäufe erkannt`;
+  } catch (e) { $('#pulse').innerHTML = '<span class="dot err"></span>keine Verbindung zum Programm'; }
+}
+
+// ---------- Deals ----------
+let ageH = 24, hidden = new Set(JSON.parse(localStorage.getItem('v3hidden') || '[]')), shown = new Set(), roots = [];
+$('#age').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; ageH = +b.dataset.h;
+  $('#age').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); loadDeals(); });
+['#sort', '#minProfit', '#maxBuy', '#minRoi', '#minConf', '#root', '#hideRisky'].forEach(s => $(s).addEventListener('change', loadDeals));
+function dealQuery() {
+  const p = new URLSearchParams({ max_age_h: ageH, sort: $('#sort').value, min_profit: $('#minProfit').value || 0,
+    min_conf: $('#minConf').value, hide_risky: $('#hideRisky').checked ? 1 : 0, limit: 160 });
+  if ($('#maxBuy').value) p.set('max_buy', $('#maxBuy').value);
+  if ($('#minRoi').value) p.set('min_roi', $('#minRoi').value);
+  if ($('#root').value) p.set('root', $('#root').value);
+  return p;
+}
+function card(d) {
+  const b = d.basis || {};
+  const isNew = d.age_min < 15 && !shown.has(d.id);
+  const checked = d.checked_at && Date.now() / 1000 - d.checked_at < 1800;
+  const flags = (b.flags || []).filter(f => f !== 'ohne Marke');
+  const sells = b.p_sell != null ? `verkauft sich zu ${pct(b.p_sell)} binnen einer Woche` : '';
+  const fast = b.p_fast ? ` · ${pct(b.p_fast)} davon am 1. Tag` : '';
+  return `<div class="card${isNew ? ' fresh' : ''}" data-id="${d.id}">
+    <a class="open" href="${esc(d.url)}" target="_blank" rel="noopener">
+      <div class="img">${d.image ? `<img loading="lazy" src="${esc(d.image)}" alt="">` : '<div class="small" style="padding:40% 0;text-align:center">Bild auf Vinted ansehen</div>'}
+        <div class="badges">${d.age_min < 30 ? '<span class="badge new">NEU</span>' : ''}${checked ? `<span class="badge ok">✓ geprüft ${ago(d.checked_at)}</span>` : ''}${flags.map(f => `<span class="badge warn">${esc(f)}</span>`).join('')}</div>
+      </div>
+      <div class="body">
+        <div class="profit"><b>+${eur(d.profit)}</b><span>Gewinn · ${pct(d.roi)} Rendite</span></div>
+        <div class="calc">Kauf <b>${eur(d.buy)}</b> <span title="Preis ${eur(d.price)} + Käuferschutz ${eur(d.fee)} + Versand ${eur(b.ship)}">(${eur(d.price)} + Gebühr + Versand)</span> → Wiederverkauf <b>${eur(d.value)}</b></div>
+        <div class="title">${esc(d.title)}</div>
+        <div class="sub">${esc([d.brand, d.size, d.cond].filter(Boolean).join(' · '))}</div>
+        <div class="sub">${esc(d.segment.split(' › ').slice(1).join(' › '))} · ${ageMin(d.age_min)}</div>
+        <div class="why">${esc(b.text || '')}${b.median ? ` · Median ${eur(b.median)}` : ''}<br>${esc(sells + fast)}
+          <div class="conf">Sicherheit <span class="meter"><i style="width:${Math.round((b.conf || 0) * 100)}%"></i></span>${pct(b.conf)}</div></div>
+      </div>
+    </a>
+    <button class="hide" title="Ausblenden" data-hide="${d.id}">✕</button>
+  </div>`;
+}
+let dealTimer;
+async function loadDeals() {
+  clearTimeout(dealTimer);
+  try {
+    const r = await api('/api/v3/deals?' + dealQuery());
+    showErr(null);
+    const items = r.items.filter(d => !hidden.has(d.id));
+    const learn = $('#learn');
+    if (r.n_sales < 200) {
+      learn.style.display = 'block';
+      learn.innerHTML = `<b>Der Markt lernt noch.</b> Ausgewertet: ${num(r.n_asks)} Angebote, ${num(r.n_sales)} bestätigte Verkäufe. Solange es wenige Verkäufe gibt, schätzt das Tool den Wiederverkaufswert aus Angebotspreisen (vorsichtig heruntergerechnet). Mit jedem erkannten Verkauf werden die Schätzungen genauer – lass das Programm dafür möglichst lange laufen.`;
+    } else learn.style.display = 'none';
+    $('#dealSummary').textContent = items.length ? `${items.length} Inserate mit Gewinnchance, die noch zu haben sind. Die obersten werden vor dem Anzeigen auf Vinted nachgeprüft.` : '';
+    $('#deals').innerHTML = items.length ? items.map(card).join('') :
+      `<div class="empty" style="grid-column:1/-1"><h2>${r.n_asks ? 'Noch keine passenden Deals' : 'Der Scanner sammelt die ersten Daten'}</h2>${r.n_asks ? 'Lockere die Filter (z. B. Gewinn ab, Sicherheit) oder warte ein paar Minuten.' : 'In den ersten Minuten werden Preise gesammelt, danach erscheinen hier die ersten Deals.'}</div>`;
+    items.forEach(d => shown.add(d.id));
+  } catch (e) { showErr(e); }
+  if (view === 'deals') dealTimer = setTimeout(loadDeals, 20000);
+}
+$('#deals').addEventListener('click', e => {
+  const b = e.target.closest('[data-hide]'); if (!b) return;
+  e.preventDefault(); hidden.add(+b.dataset.hide); localStorage.setItem('v3hidden', JSON.stringify([...hidden].slice(-2000)));
+  b.closest('.card').remove();
+});
+$('#refresh').addEventListener('click', async () => { await api('/api/v3/run', {}); setTimeout(() => go(view), 2500); loadPulse(); });
+
+// ---------- Markt ----------
+function barChart(el, series, key, color, unit) {
+  const box = el.querySelector('svg') || el.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+  const W = el.clientWidth - 28, H = 170, L = 36, B = 20, T = 8;
+  box.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const max = Math.max(1, ...series.map(s => s[key]));
+  const nice = (() => { const p = Math.pow(10, Math.floor(Math.log10(max))); return Math.ceil(max / p) * p; })();
+  const n = series.length, slot = (W - L) / n, bw = Math.min(24, Math.max(2, slot - 2));
+  const y = v => T + (H - T - B) * (1 - v / nice);
+  let g = '';
+  for (let i = 0; i <= 2; i++) { const v = nice * i / 2; g += `<line class="gl" x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${num(v)}</text>`; }
+  series.forEach((s, i) => {
+    const x = L + i * slot + (slot - bw) / 2, h = (H - T - B) - (y(s[key]) - T), r = Math.min(4, bw / 2, h);
+    if (s[key] > 0) g += `<path d="M${x},${H - B} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z" fill="${color}"/>`;
+    const d = new Date(s.t * 1000);
+    if (d.getHours() % 12 === 0) g += `<text class="ax" x="${x + bw / 2}" y="${H - 5}" text-anchor="middle">${d.getHours() ? d.getHours() + ' Uhr' : d.toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' })}</text>`;
+    g += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${H - T - B}" data-i="${i}"/>`;
+  });
+  box.innerHTML = g;
+  const tip = el.querySelector('.tip');
+  box.onmousemove = e => {
+    const i = e.target.dataset && e.target.dataset.i; if (i == null) { tip.style.display = 'none'; return; }
+    const s = series[+i], d = new Date(s.t * 1000);
+    tip.innerHTML = `${d.toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}<br><i style="background:${color}"></i><b>${num(s[key])}</b> ${unit}`;
+    const rb = el.getBoundingClientRect(); tip.style.display = 'block';
+    tip.style.left = Math.min(e.clientX - rb.left + 12, rb.width - tip.offsetWidth - 4) + 'px'; tip.style.top = (e.clientY - rb.top - 10) + 'px';
+  };
+  box.onmouseleave = () => { tip.style.display = 'none'; };
+}
+function table(cols, rows) {
+  if (!rows.length) return '<div class="small" style="padding:6px 0">Noch keine Daten – das füllt sich, während der Scanner läuft.</div>';
+  return `<table class="t"><tr>${cols.map(c => `<th class="${c.n ? 'num' : ''}">${c.h}</th>`).join('')}</tr>${rows.map(r =>
+    `<tr>${cols.map(c => `<td class="${c.n ? 'num' : ''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</table>`;
+}
+async function loadMarket() {
+  try {
+    const m = await api('/api/v3/market');
+    const c = m.counts;
+    const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ''}</div></div>`;
+    $('#tiles').innerHTML = [
+      tile('Inserate gesehen (24 Std.)', num(c.items_24h), `${num(c.items)} gespeichert · ${m.db_mb} MB`),
+      tile('Verkäufe erkannt', num(c.sales), `${num(c.sales_24h)} in 24 Std. · ${num(c.checks)} Nachprüfungen`),
+      tile('Verkaufsquote nach 2+ Tagen', pct(m.sell_rate), m.checks_late ? `aus ${num(m.checks_late)} Stichproben` : 'braucht Stichproben (ab 2 Tagen Laufzeit)'),
+      tile('Zeit bis zum Verkauf (Median)', m.med_hours == null ? '–' : m.med_hours < 48 ? `${Math.round(m.med_hours)} Std.` : `${Math.round(m.med_hours / 24)} Tage`, m.fast_share != null ? `${pct(m.fast_share)} am ersten Tag verkauft` : ''),
+      tile('Daten seit', c.first ? new Date(c.first * 1000).toLocaleString('de-DE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–', 'Inserate werden nach der Speicherdauer gelöscht, Verkäufe nie'),
+    ].join('');
+    barChart($('#chNew'), m.series, 'new', 'var(--series-1)', 'neue Inserate');
+    barChart($('#chSold'), m.series, 'sold', 'var(--series-2)', 'Verkäufe');
+    $('#brands').innerHTML = table([
+      { h: 'Marke', f: r => esc(r.brand) }, { h: 'Verkäufe', n: 1, f: r => num(r.sales) },
+      { h: 'Verkaufspreis (Median)', n: 1, f: r => eur(r.med_sold) }, { h: 'Angebotspreis (Median)', n: 1, f: r => eur(r.med_ask) },
+      { h: 'Verkauf : Angebot', n: 1, f: r => r.ratio ? pct(r.ratio) : '–' }, { h: 'am 1. Tag verkauft', n: 1, f: r => pct(r.fast) },
+      { h: 'Verkaufsquote', n: 1, f: r => pct(r.sell_rate) }, { h: 'neu in 7 Tagen', n: 1, f: r => num(r.listed_7d) }], m.brands);
+    $('#cats').innerHTML = table([
+      { h: 'Bereich', f: r => esc(r.label) }, { h: 'neu pro Std.', n: 1, f: r => num(r.per_hour) },
+      { h: 'gesehen (7 T.)', n: 1, f: r => num(r.listed_7d) }, { h: 'Deals ≥ 10 € (7 T.)', n: 1, f: r => num(r.deals_7d) },
+      { h: 'Verkäufe', n: 1, f: r => num(r.sales) }, { h: 'Verkaufspreis (Median)', n: 1, f: r => eur(r.med_sold) },
+      { h: 'Verkaufsquote', n: 1, f: r => pct(r.sell_rate) }], m.categories);
+    $('#best').innerHTML = table([
+      { h: 'Inserat', f: r => `<a href="https://www.vinted.de/items/${r.id}" target="_blank" rel="noopener">${esc(r.title)}</a><div class="small">${esc(r.brand)}</div>` },
+      { h: 'Preis', n: 1, f: r => eur(r.price) }, { h: 'Wert', n: 1, f: r => eur(r.value) }, { h: 'Gewinn', n: 1, f: r => eur(r.profit) },
+      { h: 'Was passiert ist', f: r => r.status === 'verkauft' ? `<span class="pill sold">verkauft${r.sold_after_h != null ? ' nach ' + (r.sold_after_h < 1 ? Math.max(1, Math.round(r.sold_after_h * 60)) + ' Min.' : Math.round(r.sold_after_h) + ' Std.') : ''}</span>`
+        : r.status === 'weg' ? '<span class="pill">aus der Liste verschwunden, wird geprüft</span>' : r.status === 'entfernt' ? '<span class="pill">gelöscht</span>' : `<span class="pill">noch zu haben · eingestellt ${ago(r.first_seen)}</span>` }], m.best);
+  } catch (e) { showErr(e); }
+}
+
+// ---------- Bereiche ----------
+async function loadSegs() {
+  try {
+    const r = await api('/api/v3/segments');
+    $('#segs').innerHTML = table([
+      { h: 'Bereich', f: s => esc(s.label) }, { h: 'Abrufe', n: 1, f: s => num(s.polls) }, { h: 'neue Inserate', n: 1, f: s => num(s.items) },
+      { h: 'neu pro Min.', n: 1, f: s => s.rate.toFixed(1).replace('.', ',') }, { h: 'Wert pro Inserat', n: 1, f: s => s.vpi.toFixed(2).replace('.', ',') },
+      { h: 'bester Gewinn', n: 1, f: s => s.best ? eur(s.best) : '–' }, { h: 'zuletzt', n: 1, f: s => ago(s.last) },
+      { h: '', n: 1, f: s => `<button class="mini-btn" data-skip="${s.id}" data-on="${s.skipped ? 0 : 1}">${s.skipped ? 'wieder scannen' : 'Auslassen'}</button>` }], r.segments);
+  } catch (e) { showErr(e); }
+}
+$('#segs').addEventListener('click', async e => {
+  const b = e.target.closest('[data-skip]'); if (!b) return;
+  const cfg = await api('/api/v3/config');
+  const skip = new Set(cfg.skip_segments || []);
+  if (b.dataset.on === '1') skip.add(b.dataset.skip); else skip.delete(b.dataset.skip);
+  await api('/api/v3/config', { skip_segments: [...skip] });
+  loadSegs();
+});
+
+// ---------- Einstellungen ----------
+async function loadSettings() {
+  const c = await api('/api/v3/config');
+  const row = (t, html, hint) => `<div class="row"><div>${t}</div><div>${html}${hint ? `<div class="small" style="margin-top:4px">${hint}</div>` : ''}</div></div>`;
+  $('#form').innerHTML = [
+    row('Mindestpreis', `<input type="number" data-k="min_price" value="${c.min_price ?? 10}" min="0" step="5"> €`, 'Inserate darunter werden gar nicht erst geladen – bei sehr billigen Artikeln bleibt nach Gebühren und Versand kaum Gewinn.'),
+    row('Höchstpreis (dein Budget pro Kauf)', `<input type="number" data-k="max_price" value="${c.max_price ?? ''}" placeholder="egal" min="0" step="10"> €`, 'Filtert schon bei Vinted. So landet das ganze Tempo bei Inseraten, die du auch kaufen würdest.'),
+    row('Versandkosten beim Kauf', `<input type="number" data-k="ship_in" value="${c.ship_in}" min="0" step="0.5"> €`, 'Zahlst du als Käufer zusätzlich zum Preis und zum Käuferschutz (0,70 € + 5 %). Beim Weiterverkauf zahlt der nächste Käufer Versand und Gebühr.'),
+    row('Tempo', `<select data-k="scan_rate">${[[20, 'sparsam – 20'], [30, 'normal – 30'], [40, 'zügig – 40'], [60, 'schnell – 60 (Vinted bremst eher)']].map(([v, l]) => `<option value="${v}" ${+c.scan_rate === v ? 'selected' : ''}>${l} Anfragen/Min.</option>`).join('')}</select>`, 'Bremst Vinted, senkt der Scanner das Tempo von selbst.'),
+    row('Anteil für Nachprüfungen', `<select data-k="check_share">${[[0.15, '15 %'], [0.25, '25 %'], [0.4, '40 %']].map(([v, l]) => `<option value="${v}" ${+c.check_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>`, 'Nachprüfungen erkennen Verkäufe (mit Preis) – mehr davon heißt bessere Marktdaten, aber weniger neue Inserate.'),
+    row('Speicherdauer für Inserate', `<input type="number" data-k="keep_days" value="${c.keep_days}" min="1" max="60"> Tage`, 'Bestätigte Verkäufe und Tageszahlen bleiben immer gespeichert.'),
+    row('Kinderartikel', `<label class="check"><input type="checkbox" data-k="hide_kids" ${c.hide_kids ? 'checked' : ''}> ausblenden</label>`),
+    row('Scanner', `<div class="seg" id="modeSeg"><button data-mode="markt" class="${c.mode === 'markt' ? 'on' : ''}">Markt-Scanner (neu)</button><button data-mode="radar" class="${c.mode === 'radar' ? 'on' : ''}">Radar mit eigenen Suchen (alt)</button></div>`, 'Es läuft immer nur einer, damit Vinted nicht bremst. Das alte Radar findest du unter <a href="/radar">/radar</a>, den Vinted-Login unter <a href="/klassisch">/klassisch</a> → Profil & Quellen.'),
+  ].join('') + '<div class="small" id="saved" style="padding-top:10px"></div>';
+}
+$('#form').addEventListener('change', async e => {
+  const el = e.target.closest('[data-k]'); if (!el) return;
+  const v = el.type === 'checkbox' ? el.checked : el.value;
+  try { await api('/api/v3/config', { [el.dataset.k]: v }); $('#saved').textContent = '✓ gespeichert'; } catch (err) { showErr(err); }
+});
+$('#form').addEventListener('click', async e => {
+  const b = e.target.closest('[data-mode]'); if (!b) return;
+  await api('/api/v3/mode', { mode: b.dataset.mode }); loadSettings(); loadPulse();
+});
+
+// ---------- Start ----------
+(async () => {
+  loadPulse(); setInterval(loadPulse, 5000);
+  try {
+    const segs = (await api('/api/v3/segments')).segments;
+    roots = [...new Set(segs.map(s => s.root))].sort();
+    $('#root').innerHTML = '<option value="">alle</option>' + roots.map(r => `<option>${esc(r)}</option>`).join('');
+  } catch (e) {}
+  go('deals');
+  setInterval(() => { if (view === 'markt') loadMarket(); }, 60000);
+})();
+</script>
+</body>
+</html>
