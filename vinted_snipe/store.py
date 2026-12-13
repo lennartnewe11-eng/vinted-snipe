@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS id_clock (
     max_id INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS impressions (
+    listing_id INTEGER PRIMARY KEY,
+    first_ts   REAL NOT NULL,
+    last_ts    REAL NOT NULL,
+    count      INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -250,6 +257,27 @@ class Store:
         for r in rows:
             r["payload"] = json.loads(r["payload"] or "{}")
         return rows
+
+    def record_impressions(self, ids: list[int], now: float | None = None, min_gap: float = 600) -> None:
+        """Merkt, dass Inserate oben im Feed gezeigt wurden (höchstens einmal je 10 Min. gezählt)."""
+        now = now or time.time()
+        with self.lock:
+            for i in ids:
+                self._db.execute(
+                    "INSERT INTO impressions (listing_id, first_ts, last_ts, count) VALUES (?,?,?,1) "
+                    "ON CONFLICT(listing_id) DO UPDATE SET count = count + (CASE WHEN ? - last_ts >= ? THEN 1 ELSE 0 END), "
+                    "last_ts = CASE WHEN ? - last_ts >= ? THEN ? ELSE last_ts END",
+                    (i, now, now, now, min_gap, now, min_gap, now))
+
+    def impressions(self, ids: list[int]) -> dict[int, int]:
+        out: dict[int, int] = {}
+        with self.lock:
+            for k in range(0, len(ids), 500):
+                chunk = ids[k:k + 500]
+                for r in self._db.execute(
+                        f"SELECT listing_id, count FROM impressions WHERE listing_id IN ({','.join('?' * len(chunk))})", chunk):
+                    out[r[0]] = r[1]
+        return out
 
     def clear_events(self) -> None:
         with self.lock:

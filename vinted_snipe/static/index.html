@@ -208,13 +208,18 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
         <label class="check" title="Vinted-Flamme oder eigene Messung: mind. 3 Likes und 6 Likes pro Stunde seit Upload"><input type="checkbox" name="only_hot"> Nur gefragte (Flamme oder schnell viele Likes)</label>
         <label class="check"><input type="checkbox" name="hide_suspicious" checked> „Verdächtig billig“ ausblenden</label>
         <label class="check"><input type="checkbox" name="hide_pushed"> Gepushte/alte ausblenden</label>
+        <label class="check" title="Inserate, die dir schon mehrmals oben angezeigt wurden und die du nicht angeklickt hast"><input type="checkbox" name="unseen"> Schon gesehene ausblenden</label>
         <label class="check"><input type="checkbox" name="hide_business"> Gewerbliche ausblenden</label>
         <label class="check"><input type="checkbox" name="hide_promoted"> Beworbene ausblenden</label>
         <label class="check" style="margin-left:auto"><input type="checkbox" name="notify"> Browser-Benachrichtigung bei neuen Deals</label>
       </div>
     </form>
     <div class="results-head">
-      <h2 id="feedTitle">Feed</h2>
+      <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
+        <h2 id="feedTitle">Feed</h2>
+        <button class="secondary" id="feedRefresh" type="button" title="Sofort bei Vinted nach neuen Inseraten schauen">↻ Aktualisieren</button>
+        <span class="hint" id="refreshInfo"></span>
+      </div>
       <span class="hint" id="feedHint"></span>
     </div>
     <div class="grid" id="feedGrid"></div>
@@ -231,12 +236,22 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
       <div class="row">
         <div class="field grow">Kategorien <div class="tags" data-tags="categories" data-placeholder="tippen, z. B. Sneaker, Jeans …"></div></div>
         <label class="field">Land <select name="domain" id="domainSel"></select></label>
-        <label class="field">Gründlichkeit
-          <select name="depth" title="Vinted liefert pro Suche höchstens 960 Inserate. Gründlichere Stufen teilen die Suche in Preisbänder auf und kommen so an viel mehr Inserate heran.">
-            <option value="schnell">Schnell: neueste ~190 je Abfrage (~5 s)</option>
-            <option value="gruendlich" selected>Gründlich: bis ~2.900 je Abfrage (~45 s)</option>
-            <option value="sehr_gruendlich">Sehr gründlich: bis ~9.600 je Abfrage (~2,5 Min.)</option>
-            <option value="maximal">Maximal: bis ~38.000 je Abfrage (~10 Min.)</option>
+        <label class="field">Umfang
+          <select name="depth" title="Vinted liefert pro Suche höchstens 960 Inserate. „Alle“-Stufen teilen die Suche in Preisbänder auf und rechnen auf alle Inserate hoch. „Nur die neuesten“ wertet genau die zuletzt hochgeladenen Inserate aus.">
+            <optgroup label="Nur die neuesten (je Abfrage)">
+              <option value="neueste_100">Neueste 100 (~10 s)</option>
+              <option value="neueste_250">Neueste 250 (~15 s)</option>
+              <option value="neueste_500">Neueste 500 (~30 s)</option>
+              <option value="neueste_960">Neueste 960 (~1 Min.)</option>
+              <option value="neueste_2000">Neueste 2.000 (~1,5 Min.)</option>
+              <option value="neueste_5000">Neueste 5.000 (~3 Min.)</option>
+            </optgroup>
+            <optgroup label="Alle – hochgerechnet auf die Grundgesamtheit">
+              <option value="schnell">Schnell: neueste ~190 je Abfrage (~5 s)</option>
+              <option value="gruendlich" selected>Gründlich: bis ~2.900 je Abfrage (~45 s)</option>
+              <option value="sehr_gruendlich">Sehr gründlich: bis ~9.600 je Abfrage (~2,5 Min.)</option>
+              <option value="maximal">Maximal: bis ~38.000 je Abfrage (~10 Min.)</option>
+            </optgroup>
           </select>
         </label>
       </div>
@@ -272,7 +287,7 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
       <div class="chart-wrap" id="chartWrap">
         <div class="chart-head">
           <strong style="font-size:13px">Preisverteilung</strong>
-          <div class="legend"><span><i style="background:var(--series-1)"></i>Inserate (hochgerechnet)</span><span><i class="line"></i>Median</span></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i><span id="legendLabel">Inserate (hochgerechnet)</span></span><span><i class="line"></i>Median</span></div>
         </div>
         <svg id="chart" width="100%" height="190" role="img" aria-label="Histogramm der Preise"></svg>
         <div class="tooltip" id="tooltip"></div>
@@ -317,6 +332,7 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
         <div class="row" style="margin-top:12px">
           <label class="check"><input type="checkbox" id="cfg_auto_searches"> Letzte Suchen automatisch beobachten</label>
           <label class="check"><input type="checkbox" id="cfg_auto_brands"> Lieblingsmarken automatisch beobachten</label>
+          <label class="check" title="z. B. gemerktes „Ralph Lauren Polo Hemd“ → beobachtet „Ralph Lauren“ + „polo“"><input type="checkbox" id="cfg_auto_saved"> Passendes zu gemerkten Inseraten beobachten</label>
         </div>
         <p class="hint">Neue Quellen legst du im Tab „Suche“ an („Als Feed-Quelle speichern“).</p>
         <h3 style="margin-top:16px">Aktuell beobachtet</h3>
@@ -565,7 +581,9 @@ async function loadFeed() {
   syncRangeLabels(feedForm);
   const p = new URLSearchParams({ sort: v.sort, min_discount: v.min_discount, max_discount: v.max_discount, max_age_h: v.max_age_h,
     min_likes: v.min_likes, max_price: v.max_price, sizes: v.sizes });
-  for (const k of ['only_hot', 'only_flame', 'hide_suspicious', 'hide_pushed', 'hide_business', 'hide_promoted']) if (v[k]) p.set(k, '1');
+  for (const k of ['only_hot', 'only_flame', 'hide_suspicious', 'hide_pushed', 'hide_business', 'hide_promoted', 'unseen']) if (v[k]) p.set(k, '1');
+  // nur wenn du wirklich hinschaust, zählt das als "gesehen"
+  if (!document.hidden && $('#tab-feed').classList.contains('active')) p.set('mark_seen', '1');
   try {
     const data = await api('/api/feed?' + p);
     showError(null);
@@ -583,7 +601,7 @@ async function loadFeed() {
     const st = data.status;
     $('#flameInfo').textContent = `(${st.flames_24h} in 24 Std. erkannt)`;
     $('#feedTitle').textContent = `${data.matching} Treffer`;
-    $('#feedHint').textContent = `${data.tracked} neue Inserate aus ${st.active_sources.length} Quellen im Zeitraum` + (freshIds.size ? ` · ${freshIds.size} neu seit dem Öffnen` : '');
+    $('#feedHint').textContent = `${data.tracked} neue Inserate aus ${st.active_sources.length} Quellen im Zeitraum` + (freshIds.size ? ` · ${freshIds.size} neu seit dem Öffnen` : '') + (st.last_cycle ? ` · zuletzt geprüft ${agoText(st.last_cycle)}` : '');
     const grid = $('#feedGrid');
     if (!st.active_sources.length) {
       grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Noch keine Quellen. Lege im Tab <b>Suche</b> Begriffe, Marken und Kategorien an und klicke „Als Feed-Quelle speichern“. Oder suche einfach etwas: Der Feed beobachtet deine letzten Suchen dann automatisch.</div>`;
@@ -600,6 +618,33 @@ feedForm.addEventListener('input', e => {
   loadFeed();
 });
 bindCards($('#feedGrid'), loadFeed);
+function agoText(ts) {
+  if (!ts) return '';
+  const m = (Date.now() / 1000 - ts) / 60;
+  return m < 1 ? 'gerade eben' : m < 60 ? `vor ${Math.round(m)} Min.` : `vor ${(m / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 })} Std.`;
+}
+$('#feedRefresh').onclick = async () => {
+  const btn = $('#feedRefresh');
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = '↻ Lädt neue Inserate …';
+  try {
+    const before = (await api('/api/status')).last_cycle || 0;
+    await api('/api/feed/run', {});
+    const t0 = Date.now();
+    let st;
+    do {
+      await new Promise(r => setTimeout(r, 1500));
+      st = await api('/api/status');
+      renderStatus(st);
+    } while ((st.running || (st.last_cycle || 0) <= before) && Date.now() - t0 < 180000);
+    feedBusy = false;
+    await loadFeed();
+    $('#refreshInfo').textContent = (st.last_cycle || 0) > before
+      ? `✓ ${st.last_new ? st.last_new + ' neue Inserate gefunden' : 'keine neuen Inserate seit der letzten Runde'}`
+      : 'Dauert länger als gedacht – die Runde läuft im Hintergrund weiter.';
+  } catch (e) { showError(e); }
+  btn.disabled = false; btn.textContent = '↻ Aktualisieren';
+};
 
 // ---------------- Status ----------------
 function renderStatus(st) {
@@ -691,7 +736,22 @@ function renderSearch() {
   const cov = d.population ? Math.min(100, 100 * d.loaded / d.population) : 100;
   const covTxt = cov >= 99.5 ? '100 %' : cov >= 10 ? Math.round(cov) + ' %' : cov.toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' %';
   const popTxt = (d.population_exact ? '' : 'mind. ') + fmtShort(d.population);
-  const weighted = !d.complete;
+  const weighted = !d.complete && !d.newest;
+  const span = d.items.length ? Math.max(...d.items.map(i => i.age_min || 0)) : 0;
+  const spanTxt = span < 120 ? `${Math.max(1, Math.round(span))} Min.` : span < 2880 ? `${(span / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 })} Std.` : `${Math.round(span / 1440)} Tagen`;
+  if (d.newest) {
+    $('#tiles').innerHTML = [
+      ['Ausgewertet', `neueste ${fmtShort(d.loaded)}`, `von ${popTxt} Inseraten · letzte ${spanTxt}`, 'cov'],
+      ['Durchschnittspreis', fmt(s.mean, cur), `der neuesten ${fmtShort(s.count)} Inserate`],
+      ['Ohne Ausreißer', fmt(s.mean_clean, cur), `${fmtShort(s.outliers)} Ausreißer entfernt`],
+      ['Median', fmt(s.median, cur), 'Hälfte ist günstiger'],
+      ['Typische Spanne', s.p25 == null ? '–' : `${fmtShort(s.p25)}–${fmtShort(s.p75)}`, 'mittlere 50 % der Preise'],
+    ].map(([l, v, sub, cls]) => `<div class="tile ${cls || ''}"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join('');
+    $('#coverageNote').innerHTML = `Ausgewertet wurden nur die <b>neuesten ${fmtShort(d.newest)} Inserate je Abfrage</b> (hochgeladen in den letzten ${spanTxt}). Durchschnitt und Median beschreiben also das aktuelle Angebot, nicht alle ${popTxt} Inserate.` +
+      (d.newest > 960 ? ' Weil Vinted pro Suche nur 960 zeigt, wurde die Suche dafür in Preisbänder aufgeteilt und wieder nach Upload-Zeit zusammengeführt.' : '') +
+      (d.complete ? '' : ' <b>Nicht ganz vollständig:</b> Einige Teile konnten nicht weit genug geladen werden; es sind die neuesten gefundenen.') +
+      (d.cancelled ? ' <b>Die Suche wurde abgebrochen, dies ist der Zwischenstand.</b>' : '');
+  } else {
   $('#tiles').innerHTML = [
     ['Abdeckung', covTxt, d.complete ? `alle ${fmtShort(d.loaded)} Inserate geladen` : `${fmtShort(d.loaded)} von ${popTxt} Inseraten`, 'cov'],
     ['Durchschnittspreis' + (weighted ? ' (hochgerechnet)' : ''), fmt(s.mean, cur), `aus ${fmtShort(s.count)} geladenen Inseraten`],
@@ -704,13 +764,15 @@ function renderSearch() {
     : `Vinted zeigt pro Suche höchstens 960 Inserate. Das Tool hat die Suche deshalb in Preisbänder (und, wo nötig, nach Zustand) aufgeteilt und aus jedem Teil Inserate geladen. Durchschnitt und Median sind nach der Größe jedes Teils <b>hochgerechnet</b> und spiegeln damit alle ${popTxt} Inserate wider, nicht nur die geladenen.` +
       (d.population_exact ? '' : ' „mind.“: Einige Preisbänder lagen noch über der Grenze; eine höhere Gründlichkeit zerlegt sie weiter.') +
       (d.cancelled ? ' <b>Die Suche wurde abgebrochen, dies ist der Zwischenstand.</b>' : '');
+  }
   const bremst = d.per_source.some(p => p.stopped === 'vinted_bremst' || /abgelehnt/.test(p.error || ''));
   if (bremst) $('#coverageNote').innerHTML += ' <b>Vinted hat zwischendurch Anfragen abgelehnt; die Suche wurde vorzeitig beendet. Ein paar Minuten warten und erneut suchen.</b>';
   else if ((d.warnings || []).length) $('#coverageNote').innerHTML += ` <b>Einige Seiten konnten nicht geladen werden (Vinted hat nicht rechtzeitig geantwortet) und wurden übersprungen.</b>`;
-  $('#sourceTable').innerHTML = '<tr><th>Abfrage</th><th>Inserate auf Vinted</th><th>geladen</th><th>Abdeckung</th><th>Durchschnitt</th><th>Median</th></tr>' +
+  $('#sourceTable').innerHTML = `<tr><th>Abfrage</th><th>Inserate auf Vinted</th><th>${d.newest ? 'ausgewertet' : 'geladen'}</th><th>Abdeckung</th><th>Durchschnitt</th><th>Median</th></tr>` +
     d.per_source.map(p => `<tr><td>${esc(p.label)}${p.exact_brand ? ' <span class="origin" title="Vinted-Markenfilter statt Textsuche">exakte Marke</span>' : ''}</td>
       <td>${p.exact ? '' : 'mind. '}${fmtShort(p.population)}</td><td>${p.error ? '<span title="' + esc(p.error) + '">Fehler</span>' : fmtShort(p.loaded)}</td>
       <td>${p.population ? Math.min(100, Math.round(100 * p.loaded / p.population)) : 100} %</td><td>${fmt(p.mean, cur)}</td><td>${fmt(p.median, cur)}</td></tr>`).join('');
+  $('#legendLabel').textContent = weighted ? 'Inserate (hochgerechnet)' : 'Inserate';
   renderChart(d.histogram, s.median, cur);
   renderSearchResults();
 }
@@ -810,21 +872,22 @@ async function loadProfile() {
     $('#sourceList').innerHTML = cfg.sources.map((s, i) => `<li><div><b>${esc(s.name || [...s.brands, ...s.terms, ...s.categories.map(c => c.title)].join(', ') || 'Quelle')}</b><br><span class="hint">${esc(specText(s))}</span></div><button class="link" data-del="${i}">Entfernen</button></li>`).join('')
       || '<li class="hint">Noch keine gespeicherten Quellen.</li>';
     $$('[data-del]').forEach(b => b.onclick = async () => { cfg.sources.splice(+b.dataset.del, 1); await api('/api/config', { sources: cfg.sources }); loadProfile(); });
-    const originNames = { manuell: 'gespeichert', suche: 'letzte Suche', marke: 'Lieblingsmarke' };
+    const originNames = { manuell: 'gespeichert', suche: 'letzte Suche', marke: 'Lieblingsmarke', gemerkt: 'wie Gemerktes' };
     $('#activeList').innerHTML = st.active_sources.map(s => `<li><span>${esc(s.label)}</span><span class="origin">${originNames[s.origin]}</span></li>`).join('') || '<li class="hint">Nichts. Lege Quellen an oder suche etwas.</li>';
-    for (const k of ['enabled', 'auto_searches', 'auto_brands']) $('#cfg_' + k).checked = cfg[k];
+    for (const k of ['enabled', 'auto_searches', 'auto_brands', 'auto_saved']) $('#cfg_' + k).checked = cfg[k] !== false;
     for (const k of ['interval', 'max_sources', 'detail_checks', 'domain']) $('#cfg_' + k).value = cfg[k];
     $('#cookieState').textContent = cfg.cookie ? '✓ Ein Cookie ist gespeichert (wird nicht angezeigt).' : 'Kein Cookie gespeichert, Abrufe erfolgen anonym.';
     const bars = (list, label) => list.length ? `<h3 style="margin-top:12px">${label}</h3><div class="bars">${list.map(x => `<div class="b"><span>${esc(x.name)}</span><span class="track"><i style="width:${Math.round(Math.max(0, x.weight) * 100)}%"></i></span></div>`).join('')}</div>` : '';
     $('#profileView').innerHTML = (prof.positive_actions || prof.brands.length || prof.words.length) ?
       `<p class="hint" style="margin-top:0">Grundlage: ${prof.positive_actions} Klicks/Merken${prof.searches.length ? ` und ${prof.searches.length} Suchen` : ''}. Ältere Aktionen zählen weniger (Halbwertszeit 14 Tage).</p>`
+      + `<p style="margin:6px 0 0"><b>Der Feed kennt deinen Geschmack zu ${Math.round(prof.confidence * 100)} %.</b> <span class="hint">${prof.confidence < 1 ? 'Je öfter du ♡ merkst, anklickst oder ✕ ausblendest, desto stärker richtet sich die Reihenfolge nach dir (bis 12 Aktionen).' : 'Die Reihenfolge richtet sich jetzt voll nach dir.'} Inserate, die deinen gemerkten ähneln, rutschen nach oben; solche wie ausgeblendete nach unten.</span></p>`
       + bars(prof.brands, 'Marken') + bars(prof.words, 'Begriffe') + bars(prof.sizes, 'Größen')
       + (prof.price ? `<h3 style="margin-top:12px">Preisbereich</h3><p style="margin:0">meist ${prof.price.from}–${prof.price.to} € (typisch ${prof.price.typical} €)</p>` : '')
       : '<p class="hint">Noch nichts gelernt. Suche etwas, klicke Inserate an oder merke dir welche mit ♡. Der Feed passt sich daran an.</p>';
   } catch (e) { showError(e); }
 }
 $('#saveConfig').onclick = async () => {
-  const body = { enabled: $('#cfg_enabled').checked, auto_searches: $('#cfg_auto_searches').checked, auto_brands: $('#cfg_auto_brands').checked,
+  const body = { enabled: $('#cfg_enabled').checked, auto_searches: $('#cfg_auto_searches').checked, auto_brands: $('#cfg_auto_brands').checked, auto_saved: $('#cfg_auto_saved').checked,
     interval: +$('#cfg_interval').value, max_sources: +$('#cfg_max_sources').value, detail_checks: +$('#cfg_detail_checks').value, domain: $('#cfg_domain').value };
   const c = $('#cfg_cookie').value.trim(); if (c) body.cookie = c;
   try { await api('/api/config', body); $('#cfg_cookie').value = ''; loadProfile(); pollStatus(); } catch (e) { showError(e); }
@@ -834,7 +897,7 @@ $('#resetProfile').onclick = async () => {
   if (!confirm('Alle Klicks, Merkliste, ausgeblendeten Inserate und Suchen löschen?')) return;
   await api('/api/profile/reset', {}); loadProfile(); updateSavedCount(0);
 };
-['cfg_enabled', 'cfg_auto_searches', 'cfg_auto_brands'].forEach(id => $('#' + id).addEventListener('change', () => $('#saveConfig').click()));
+['cfg_enabled', 'cfg_auto_searches', 'cfg_auto_brands', 'cfg_auto_saved'].forEach(id => $('#' + id).addEventListener('change', () => $('#saveConfig').click()));
 
 // ---------------- Start ----------------
 (async () => {

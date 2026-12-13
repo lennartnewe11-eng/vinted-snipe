@@ -39,12 +39,29 @@ Hintergrund alle 2 Minuten auf neue Inserate. Die Daten liegen in `~/.vinted-sni
    Feed und bei den Suchergebnissen, egal welche Sortierung gewählt ist.
 4. **♡ Merken / ✕ Ausblenden / Anklicken** – jede Aktion verbessert den Feed. Was der Feed
    gelernt hat, siehst du unter „Profil & Quellen“ (und kannst es zurücksetzen).
+   - Inserate, die einem **gemerkten** ähneln (Marke, Titelwörter, Größe, Preis), rutschen nach
+     oben („ähnlich wie dein gemerktes …“); solche wie **ausgeblendete** nach unten.
+   - Je mehr Aktionen, desto stärker zählt „passt zu dir“ (12 % bis 30 % der Bewertung).
+   - Zu gemerkten Inseraten beobachtet der Feed automatisch passende Suchen
+     (z. B. gemerktes Ralph-Lauren-Polohemd → *Ralph Lauren* + *polo*).
+   - Fast gleiche Inserate stehen nicht direkt hintereinander.
+   - Was dir schon mehrmals oben gezeigt wurde und du nie angeklickt hast, rutscht langsam nach
+     unten; mit „Schon gesehene ausblenden“ verschwindet es ganz. Reservierte Inserate fallen weg.
+5. **↻ Aktualisieren** – startet sofort eine Runde bei Vinted (auch wenn der Feed pausiert ist).
 
 Bei der Suche gibt es das Häkchen „🔥 Nur Inserate mit Flamme“ und bei den Ergebnissen den Filter
 „Online seit höchstens“. Filter im Feed: Abstand zum Median ähnlicher Inserate (mindestens und höchstens, z. B.
 30–70 % darunter), „🔥 Nur mit Vinted-Flamme“, Upload-Zeitraum (1 Std. bis 3 Tage), Mindest-Likes,
 Höchstpreis, Größen, „nur gefragte“, verdächtig billige, gepushte, gewerbliche oder beworbene
 Inserate ausblenden. Optional gibt es eine Browser-Benachrichtigung bei neuen Deals.
+
+## Nur die neuesten N Inserate
+
+Unter „Umfang“ lässt sich statt „alle“ auch **„Neueste 100 … 5.000“** wählen. Ausgewertet werden
+dann genau die zuletzt hochgeladenen Inserate je Abfrage – Durchschnitt und Median beschreiben das
+aktuelle Angebot. „Neu“ richtet sich nach der Upload-Zeit; alte, hochgeschobene Inserate zählen
+nicht dazu. Über 960 hinaus teilt das Tool die Suche bei Bedarf in Preisbänder und führt sie
+wieder nach Upload-Zeit zusammen.
 
 ## Gründlichkeit: möglichst nah an alle Inserate
 

@@ -12,7 +12,7 @@ import traceback
 from dataclasses import dataclass
 
 from .analysis import normalize, parse_size_list, price_stats
-from .exhaustive import crawl, weighted_histogram, weighted_stats
+from .exhaustive import crawl, crawl_newest, weighted_histogram, weighted_stats
 from .pricing import _brand_key, compute_references
 from .profile import Profile, build_profile
 from .scraper import CONDITIONS, DOMAINS, PER_PAGE, SearchQuery, VintedClient, VintedError
@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "sources": [],            # gespeicherte Suchen (Spec-Dicts)
     "auto_searches": True,    # letzte Suchen automatisch beobachten
     "auto_brands": True,      # Lieblingsmarken aus dem Profil beobachten
+    "auto_saved": True,       # zu gemerkten Inseraten passende Suchen beobachten
     "max_sources": 10,        # Abfragen pro Runde
     "detail_checks": 4,       # Inseratsseiten pro Runde (Likes, Angebote, Upload-Zeit)
     "cookie": "",             # optional: eigenes Vinted-Login
@@ -35,6 +36,17 @@ MAX_RESULT_ITEMS = 1500
 
 # Seiten (à 96 Inserate) je Abfrage
 DEPTHS = {"schnell": 2, "gruendlich": 30, "sehr_gruendlich": 100, "maximal": 400}
+NEWEST = (100, 250, 500, 960, 2000, 5000)      # "nur die neuesten N" je Abfrage
+
+
+def newest_n(depth: str) -> int | None:
+    """'neueste_1000' -> 1000, sonst None."""
+    if depth.startswith("neueste_"):
+        try:
+            return max(10, min(20000, int(depth.split("_", 1)[1])))
+        except ValueError:
+            return None
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +199,10 @@ def estimate_upload(l: dict, clock: tuple[float, int, float] | None, now: float)
     return l["first_seen"], note
 
 
+# Wörter, die nichts über das Produkt sagen (für automatische Suchen zu Gemerktem)
+GENERIC_WORDS = {"vintage", "original", "neu", "new", "top", "damen", "herren", "women", "men", "unisex",
+                 "groesse", "size", "selten", "rare", "retro", "style", "oversize", "oversized", "kinder"}
+
 TOP_MAX_AGE_MIN = 120      # "gefragt & frisch": Flamme und höchstens 2 Std. online
 
 
@@ -234,8 +250,11 @@ def enrich(rows: list[dict], profile: Profile, clock, now: float | None = None) 
         # Frische: in den ersten Stunden stark, danach langsam auslaufend (1 Tag alt zählt noch etwas)
         fresh = 0.7 * math.exp(-age_min / 180) + 0.3 * math.exp(-age_min / 1440)
         d["fresh"] = round(fresh, 3)
-        d["score"] = round(100 * (0.34 * deal + 0.24 * min(1, d["demand"]) + 0.12 * (p + 1) / 2
-                                  + 0.30 * fresh), 1)
+        # Je mehr der Feed über dich weiß, desto stärker zählt "passt zu dir" (12 % … 30 %)
+        w_me = 0.12 + 0.18 * profile.confidence
+        rest = (1 - w_me) / 0.88
+        d["score"] = round(100 * (rest * (0.34 * deal + 0.24 * min(1, d["demand"]) + 0.30 * fresh)
+                                  + w_me * (p + 1) / 2), 1)
         # ganz oben: Vinted-Flamme und seit weniger als 2 Stunden online
         d["top"] = d["vinted_flame"] and age_min < TOP_MAX_AGE_MIN
         reasons_all = []
@@ -324,6 +343,37 @@ SORTS = {k: (lambda f: lambda d: (0, d["age_min"], 0) if d.get("top") else (1, 0
          for k, f in _BASE_SORTS.items()}
 
 
+def diversify(items: list[dict], window: int = 30, recent: int = 8, penalty: float = 7.0) -> list[dict]:
+    """Abwechslung: fast gleiche Inserate (gleiche Marke, ähnlicher Titel) nicht direkt hintereinander.
+
+    Die Liste muss schon nach Bewertung sortiert sein; der Block "Flamme & unter 2 Std." bleibt oben.
+    """
+    from .profile import example
+    head = [d for d in items if d.get("top")]
+    pool = [d for d in items if not d.get("top")]
+    ex = {d["id"]: example(d) for d in pool[:300]}
+    out: list[dict] = []
+    while pool:
+        best_i, best_v = 0, None
+        for i, d in enumerate(pool[:window]):
+            e = ex.get(d["id"])
+            dup = 0
+            if e:
+                for o in out[-recent:]:
+                    f = ex.get(o["id"])
+                    if f and e["brand"] == f["brand"] and e["toks"] and f["toks"] and \
+                            len(e["toks"] & f["toks"]) / len(e["toks"] | f["toks"]) >= 0.5:
+                        dup += 1
+            v = d["score"] - penalty * dup
+            if best_v is None or v > best_v:
+                best_i, best_v = i, v
+        out.append(pool.pop(best_i))
+        if len(out) >= 300:
+            out += pool
+            break
+    return head + out
+
+
 # ---------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------
@@ -387,6 +437,10 @@ class FeedEngine:
             # nur Marken, die mehrfach angeklickt/gemerkt wurden
             for name in prof.summary(5)["clicked_brands"][:3]:
                 out += expand_spec({"brands": [name], "domain": cfg["domain"]}, "marke")
+        if cfg.get("auto_saved", True):
+            # zu gemerkten Inseraten: Marke + typischer Begriff (z. B. "Ralph Lauren" + "polo")
+            for spec in self.saved_specs(prof)[:3]:
+                out += expand_spec({**spec, "domain": cfg["domain"]}, "gemerkt")
         seen, uniq = set(), []
         for s in out:
             if s.key not in seen:
@@ -539,6 +593,35 @@ class FeedEngine:
             self.store.update_refs(compute_references(pool, targets))
 
     # ---------- Feed abfragen ----------
+    def saved_specs(self, prof) -> list[dict]:
+        """Suchen, die zu deinen gemerkten Inseraten passen: Marke + wichtigstes Titelwort."""
+        from .profile import brand_tokens
+        from .pricing import STOPWORDS
+        counts: dict[tuple[str, str], float] = {}
+        names: dict[tuple[str, str], tuple[str, str]] = {}
+        for e in prof.liked:
+            if not e.get("saved"):
+                continue
+            # Wörter in Titel-Reihenfolge; das erste nach der Marke ist meist die Modellreihe
+            # ("Nike Dunk Low Panda" -> dunk, "Levi's 501 Jeans" -> 501)
+            order = [t for t in re.findall(r"[a-z0-9]+", normalize(e["title"]))
+                     if t in e["toks"] and len(t) >= 3 and t not in STOPWORDS and t not in GENERIC_WORDS]
+            order = list(dict.fromkeys(order))
+            if not order:
+                continue
+            term = max(order, key=lambda t: prof.words.get(t, 0) + 0.5 / (order.index(t) + 1))
+            key = (e["brand"], term)
+            counts[key] = counts.get(key, 0) + e["w"]
+            names[key] = (prof.brand_names.get(e["brand"], ""), term)
+        out = []
+        for key, _ in sorted(counts.items(), key=lambda kv: -kv[1]):
+            brand, term = names[key]
+            out.append({"brands": [brand], "terms": [term]} if brand else {"terms": [term]})
+        return out
+
+    def clicked_ids(self) -> set[int]:
+        return {e["listing_id"] for e in self.store.events(since=time.time() - 60 * 86400, types=("click",))}
+
     def hidden_ids(self) -> set[int]:
         return {e["listing_id"] for e in self.store.events(since=time.time() - 60 * 86400, types=("hide",))}
 
@@ -550,18 +633,46 @@ class FeedEngine:
         max_age_h = float(filters.get("max_age_h") or 24)
         active = {s.key: s for s in self.active_sources()}
         rows = [l for l in self.store.listings_since(now - (max_age_h + 1) * 3600)
-                if not l["gone"] and set(json.loads(l["sources"] or "[]")) & active.keys()]
-        hidden, saved = self.hidden_ids(), self.saved_ids()
+                if not l["gone"] and not l.get("reserved") and set(json.loads(l["sources"] or "[]")) & active.keys()]
+        hidden, saved, clicked = self.hidden_ids(), self.saved_ids(), self.clicked_ids()
         rows = [l for l in rows if l["id"] not in hidden]
         items = enrich(rows, self.profile(), self.store.id_clock(), now)
+        seen = self.store.impressions([d["id"] for d in items])
         for d in items:
             d["saved"] = d["id"] in saved
             d["source_labels"] = [active[k].label for k in d["sources"] if k in active][:3]
+            # Schon mehrfach oben gezeigt, aber nie angeklickt: rückt langsam nach unten,
+            # damit oben immer wieder Neues steht
+            n_seen = seen.get(d["id"], 0)
+            d["seen_count"] = n_seen
+            if n_seen >= 3 and d["id"] not in clicked and not d["saved"]:
+                d["score"] = round(d["score"] - min(15.0, 3.0 * (n_seen - 2)), 1)
         total = len(items)
         items = apply_filters(items, {**filters, "max_age_h": max_age_h})
+        if filters.get("unseen"):
+            items = [d for d in items if d["seen_count"] < 2 or d["id"] in clicked or d["saved"]]
         items.sort(key=SORTS.get(sort, SORTS["score"]))
-        return {"items": items[:limit], "matching": len(items), "tracked": total,
+        if sort == "score":
+            items = diversify(items)
+        page = items[:limit]
+        if filters.get("mark_seen"):
+            self.store.record_impressions([d["id"] for d in page[:24]], now)
+        return {"items": page, "matching": len(items), "tracked": total,
                 "status": self.public_status(), "now": now}
+
+    def run_now(self) -> None:
+        """Sofort eine Runde starten, auch wenn der Feed pausiert ist."""
+        if self.config["enabled"] and self._thread and self._thread.is_alive():
+            self.trigger()
+        elif not self._cycle_lock.locked():
+            threading.Thread(target=self._safe_cycle, daemon=True).start()
+
+    def _safe_cycle(self):
+        try:
+            self.run_cycle()
+        except Exception as e:
+            self.status["last_error"] = str(e)
+            traceback.print_exc()
 
     def saved(self) -> list[dict]:
         ids = list(self.saved_ids() - self.hidden_ids())
@@ -616,10 +727,18 @@ class FeedEngine:
         return bid
 
     # ---------- Suche (Tab "Suche") ----------
-    def _search_one(self, sq: SourceQuery, budget: int, report, cancelled, polled: dict):
-        """Eine Teilabfrage laden: schnell (2 Seiten) oder gründlich (Preisbänder)."""
+    def _search_one(self, sq: SourceQuery, budget: int, report, cancelled, polled: dict,
+                    n_newest: int | None = None):
+        """Eine Teilabfrage laden: schnell (2 Seiten), nur die neuesten N oder gründlich (Preisbänder)."""
         self.prepare(sq)
         matches = lambda l, sq=sq: sq.matches(l.title, l.brand)
+        if n_newest:
+            r = crawl_newest(self.client, sq.query, n_newest, matches=matches, progress=report,
+                             cancelled=cancelled, budget=budget)
+            res = {"listings": r.listings, "weights": r.weights, "population": r.population,
+                   "exact": r.population_exact, "pages": r.pages, "complete": r.complete,
+                   "raw_total": r.raw_total, "stopped": r.stopped_reason, "errors": r.errors}
+            return res, False, True
         if budget <= 2:
             listings, pag = self.client.search(sq.query, pages=budget)
             matched = [l for l in listings if matches(l)]
@@ -645,7 +764,9 @@ class FeedEngine:
         sources = expand_spec(spec, "suche")
         if not sources:
             raise ValueError("Bitte mindestens einen Begriff, eine Marke oder eine Kategorie angeben.")
-        budget = DEPTHS.get(depth, DEPTHS["schnell"])
+        n_newest = newest_n(depth)
+        budget = (min(400, math.ceil(n_newest / PER_PAGE) * 2 + 40) if n_newest
+                  else DEPTHS.get(depth, DEPTHS["schnell"]))
         if log:
             self.store.add_event("search", payload={k: spec[k] for k in
                                  ("terms", "brands", "categories", "conditions", "sizes", "exclude",
@@ -673,7 +794,7 @@ class FeedEngine:
             state.update(source=i + 1, label=sq.label)
             report({"phase": "ermittelt Marke" if sq.brand else "startet", "pages": 0})
             try:
-                res, baseline, from_new = self._search_one(sq, budget, report, cancelled, polled)
+                res, baseline, from_new = self._search_one(sq, budget, report, cancelled, polled, n_newest)
             except VintedError as e:
                 warnings.append(f"{sq.label}: {e}")
                 per_source.append({"label": sq.label, "loaded": 0, "population": 0, "exact": False,
@@ -726,4 +847,5 @@ class FeedEngine:
                 "items_total": len(items), "currency": currency,
                 "population": population, "population_exact": all(p["exact"] for p in per_source),
                 "loaded": len(items), "complete": all(p["complete"] for p in per_source),
-                "cancelled": cancelled(), "warnings": warnings, "fetched_at": time.time()}
+                "cancelled": cancelled(), "warnings": warnings, "fetched_at": time.time(),
+                "newest": n_newest}

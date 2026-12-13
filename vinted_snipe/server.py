@@ -77,6 +77,8 @@ def _filters(params: dict) -> dict:
         "conditions": [c for c in params.get("cond", []) if c in CONDITIONS],
         "only_hot": g("only_hot") in ("1", "true"),
         "only_flame": g("only_flame") in ("1", "true"),
+        "unseen": g("unseen") in ("1", "true"),
+        "mark_seen": g("mark_seen") in ("1", "true"),
         "hide_business": g("hide_business") in ("1", "true"),
         "hide_promoted": g("hide_promoted") in ("1", "true"),
         "hide_pushed": g("hide_pushed") in ("1", "true"),
@@ -212,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             self._run(run)
         elif u.path == "/api/feed/run":
-            eng.trigger()
+            eng.run_now()
             self._json(200, {"ok": True})
         else:
             self._send(404, b"Not found", "text/plain")

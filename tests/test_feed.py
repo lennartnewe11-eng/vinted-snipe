@@ -2,7 +2,7 @@ import json
 import time
 import unittest
 
-from vinted_snipe.feed import FeedEngine, apply_filters, enrich, expand_spec, parse_upload_text
+from vinted_snipe.feed import FeedEngine, apply_filters, diversify, enrich, expand_spec, newest_n, parse_upload_text
 from vinted_snipe.pricing import PriceIndex
 from vinted_snipe.profile import Profile, build_profile
 from vinted_snipe.scraper import Listing, parse_catalog_html, parse_item_html
@@ -175,6 +175,78 @@ class StoreAndFeedTest(unittest.TestCase):
                        dict(self.store.get_listings([2])[2], first_seen=now - 3 * 86400)],
                       Profile(), self.store.id_clock(), now)
         self.assertGreater(a["score"], b["score"])
+
+
+
+class TasteTest(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.eng = FeedEngine(self.store)
+        spec = {"terms": ["hemd"]}
+        self.eng.update_config({"sources": [spec], "enabled": False, "auto_searches": False})
+        self.key = expand_spec(spec)[0].key
+        now = time.time()
+        rows = [L(1, 40, "Ralph Lauren Polo Hemd blau", "Ralph Lauren", "M"),
+                L(2, 40, "Ralph Lauren Polo Hemd weiß", "Ralph Lauren", "M"),
+                L(3, 40, "Zara Hemd Leinen beige", "Zara", "M"),
+                L(4, 40, "Shein Hemd Leinen beige", "Shein", "M"),
+                L(5, 40, "Shein Hemd Leinen weiß", "Shein", "M"),
+                L(6, 40, "Lacoste Polo Hemd grün", "Lacoste", "M")]
+        self.store.upsert_listings(rows, "de", self.key, from_new_feed=True, baseline=True, now=now - 600)
+
+    def scores(self):
+        self.eng.invalidate_profile()
+        return {d["id"]: d for d in self.eng.feed({"max_age_h": 24})["items"]}
+
+    def test_similar_to_saved_rises_similar_to_hidden_falls(self):
+        before = self.scores()
+        self.store.add_event("save", 1)
+        self.store.add_event("hide", 4)
+        after = self.scores()
+        self.assertGreater(after[2]["score"], before[2]["score"])      # wie gemerktes Polo
+        self.assertLess(after[5]["score"], before[5]["score"])         # wie ausgeblendetes Shein-Hemd
+        self.assertNotIn(4, after)                                     # ausgeblendet
+        self.assertTrue(any("ähnlich wie dein gemerkten" in r for r in after[2]["reasons"]))
+        self.assertGreater(after[2]["score"], after[3]["score"])
+
+    def test_wrong_size_of_same_kind_ranks_lower(self):
+        self.store.upsert_listings([L(20, 40, "Ralph Lauren Polo Hemd rot", "Ralph Lauren", "M"),
+                                    L(21, 40, "Ralph Lauren Polo Hemd rot", "Ralph Lauren", "XXL"),
+                                    L(22, 40, "Ralph Lauren Polo Hemd rot", "Ralph Lauren", "164")],
+                                   "de", self.key, from_new_feed=True, baseline=True, now=time.time() - 600)
+        self.store.add_event("save", 1)
+        sc = self.scores()
+        self.assertGreater(sc[20]["score"], sc[21]["score"] + 3)      # M passt, XXL nicht
+        self.assertGreater(sc[20]["score"], sc[22]["score"])
+
+    def test_saved_items_become_sources(self):
+        self.store.add_event("save", 1)
+        self.store.add_event("save", 2)
+        self.eng.invalidate_profile()
+        specs = self.eng.saved_specs(self.eng.profile())
+        self.assertEqual(specs[0], {"brands": ["Ralph Lauren"], "terms": ["polo"]})
+        origins = {s.origin for s in self.eng.active_sources()}
+        self.assertIn("gemerkt", origins)
+
+    def test_seen_but_ignored_moves_down(self):
+        base = self.scores()[3]["score"]
+        for k in range(5):
+            self.store.record_impressions([3], now=time.time() + k * 700)
+        self.assertLess(self.scores()[3]["score"], base)
+        unseen = self.eng.feed({"max_age_h": 24, "unseen": True})["items"]
+        self.assertNotIn(3, [d["id"] for d in unseen])
+
+    def test_diversify_separates_near_duplicates(self):
+        mk = lambda i, t, b, sc: {"id": i, "title": t, "brand": b, "size": "M", "price": 40, "score": sc}
+        items = [mk(1, "Nike Dunk Low Panda", "Nike", 90), mk(2, "Nike Dunk Low Panda", "Nike", 89),
+                 mk(3, "Nike Dunk Low Panda", "Nike", 88), mk(4, "Carhartt Jacke Detroit", "Carhartt", 85)]
+        order = [d["id"] for d in diversify(items)]
+        self.assertEqual(order[0], 1)
+        self.assertLess(order.index(4), 3)
+
+    def test_newest_depth_parsing(self):
+        self.assertEqual(newest_n("neueste_1000"), 1000)
+        self.assertIsNone(newest_n("gruendlich"))
 
 
 if __name__ == "__main__":

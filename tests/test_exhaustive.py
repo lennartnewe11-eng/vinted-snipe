@@ -2,7 +2,7 @@ import random
 import statistics
 import unittest
 
-from vinted_snipe.exhaustive import CAP, crawl, weighted_stats
+from vinted_snipe.exhaustive import CAP, crawl, crawl_newest, weighted_stats
 from vinted_snipe.scraper import CONDITIONS, Listing, SearchQuery, VintedError
 
 COND_LABEL = {"neu_mit_etikett": "Neu mit Etikett", "neu_ohne_etikett": "Neu ohne Etikett",
@@ -31,7 +31,7 @@ class FakeVinted:
                 if (q.price_from is None or l.price >= q.price_from)
                 and (q.price_to is None or l.price <= q.price_to)
                 and (not q.conditions or l.cond_key in q.conditions)]
-        hits.sort(key=lambda l: -l.id)
+        hits.sort(key=lambda l: -getattr(l, "published", l.id))
         total = len(hits)
         capped = hits[:CAP]
         chunk = capped[(page - 1) * 96: page * 96]
@@ -104,6 +104,51 @@ class CrawlTest(unittest.TestCase):
         r = crawl(v, SearchQuery(text="polo"), budget=60)
         self.assertEqual(r.stopped_reason, "vinted_bremst")
         self.assertGreater(len(r.listings), 0)
+
+
+class NewestTest(unittest.TestCase):
+    def _true_newest(self, v, n):
+        return [l.id for l in sorted(v.items, key=lambda l: -l.id)[:n]]
+
+    def test_newest_below_cap_uses_one_query(self):
+        v = FakeVinted(10000)
+        r = crawl_newest(v, SearchQuery(text="polo"), 300)
+        self.assertEqual([l.id for l in r.listings], self._true_newest(v, 300))
+        self.assertTrue(r.complete)
+        self.assertLessEqual(r.pages, 5)      # eine Seite mehr bestätigt: nichts Neueres folgt
+
+    def test_newest_beyond_cap_is_exact(self):
+        v = FakeVinted(10000)
+        for n in (1000, 2500):
+            r = crawl_newest(v, SearchQuery(text="polo"), n)
+            self.assertEqual([l.id for l in r.listings], self._true_newest(v, n), n)
+            self.assertTrue(r.complete)
+            self.assertGreaterEqual(r.population, n)
+            self.assertTrue(r.population == 10000 if r.population_exact else r.population <= 10000)
+            self.assertLess(r.pages, 10000 / 96)       # deutlich weniger als alles zu laden
+
+    def test_newest_respects_matches(self):
+        v = FakeVinted(6000)
+        for i, l in enumerate(v.items):
+            if i % 3 == 0:
+                l.title = "Hemd"
+        r = crawl_newest(v, SearchQuery(text="polo"), 1200, matches=lambda l: l.title == "Polo")
+        want = [l.id for l in sorted(v.items, key=lambda l: -l.id) if l.title == "Polo"][:1200]
+        self.assertEqual([l.id for l in r.listings], want)
+
+    def test_newest_with_bumped_and_delayed_listings(self):
+        """Vinted sortiert nach Veröffentlichung: alte, hochgeschobene Inserate stehen oben,
+        neue erscheinen mit etwas Verzögerung."""
+        rnd = random.Random(7)
+        v = FakeVinted(20000)
+        for l in v.items:
+            l.published = l.id + rnd.uniform(0, 40)              # Veröffentlichung kurz nach Upload
+            if rnd.random() < 0.15:
+                l.published = rnd.uniform(l.id, 20040)           # hochgeschoben
+        for n in (300, 1500, 4000):
+            r = crawl_newest(v, SearchQuery(text="polo"), n)
+            self.assertEqual([l.id for l in r.listings], self._true_newest(v, n), n)
+            self.assertTrue(r.complete)
 
 
 class RetryTest(unittest.TestCase):
