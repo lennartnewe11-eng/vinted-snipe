@@ -3,7 +3,7 @@ import statistics
 import unittest
 
 from vinted_snipe.exhaustive import CAP, crawl, weighted_stats
-from vinted_snipe.scraper import CONDITIONS, Listing, SearchQuery
+from vinted_snipe.scraper import CONDITIONS, Listing, SearchQuery, VintedError
 
 COND_LABEL = {"neu_mit_etikett": "Neu mit Etikett", "neu_ohne_etikett": "Neu ohne Etikett",
               "sehr_gut": "Sehr gut", "gut": "Gut", "zufriedenstellend": "Zufriedenstellend"}
@@ -75,6 +75,62 @@ class CrawlTest(unittest.TestCase):
         r = crawl(v, SearchQuery(text="polo"), budget=100, cancelled=cancelled)
         self.assertEqual(r.stopped_reason, "abgebrochen")
         self.assertGreater(len(r.listings), 0)
+
+
+    def test_timeouts_skip_pages_instead_of_crashing(self):
+        v = FakeVinted(5000)
+        orig = v.fetch_page
+
+        def flaky(q, page):
+            if v.requests in (3, 7):
+                v.requests += 1
+                raise VintedError("Vinted antwortet nicht (Zeitüberschreitung)")
+            return orig(q, page)
+        v.fetch_page = flaky
+        r = crawl(v, SearchQuery(text="polo"), budget=200)
+        self.assertEqual(len(r.errors), 2)
+        self.assertNotIn(r.stopped_reason, ("fehler", "vinted_bremst"))
+        self.assertGreater(len(r.listings), 4000)
+
+    def test_rate_limit_stops_with_partial_result(self):
+        v = FakeVinted(5000)
+        orig = v.fetch_page
+
+        def limited(q, page):
+            if v.requests >= 10:
+                raise VintedError("Vinted hat die Anfrage abgelehnt (HTTP 429).")
+            return orig(q, page)
+        v.fetch_page = limited
+        r = crawl(v, SearchQuery(text="polo"), budget=60)
+        self.assertEqual(r.stopped_reason, "vinted_bremst")
+        self.assertGreater(len(r.listings), 0)
+
+
+class RetryTest(unittest.TestCase):
+    def test_client_retries_read_timeout(self):
+        from vinted_snipe import scraper
+        c = scraper.VintedClient(delay=0)
+        calls = {"n": 0}
+
+        def fake_open(req, timeout=None):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise TimeoutError("The read operation timed out")
+            class R:
+                def __enter__(s): return s
+                def __exit__(s, *a): return False
+                def read(s): return b"ok"
+            return R()
+        c._opener.open = fake_open
+        old = scraper.RETRY_WAIT
+        scraper.RETRY_WAIT = (0, 0)
+        try:
+            self.assertEqual(c._get("https://www.vinted.de/"), "ok")
+            calls["n"] = -10
+            with self.assertRaises(scraper.VintedError):
+                c._get("https://www.vinted.de/")
+        finally:
+            scraper.RETRY_WAIT = old
 
 
 if __name__ == "__main__":

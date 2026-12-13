@@ -7,6 +7,7 @@ Payload wird hier ausgelesen – eine offizielle API gibt es nicht.
 
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import json
 import re
@@ -215,6 +216,14 @@ def _to_listing(raw: dict, host: str) -> Listing | None:
     )
 
 
+RETRIES = 2                 # bei Zeitüberschreitung/Verbindungsabbruch so oft erneut versuchen
+RETRY_WAIT = (3.0, 8.0)
+
+
+class _TransientError(Exception):
+    """Vorübergehender Netzwerkfehler – wird automatisch wiederholt."""
+
+
 class VintedClient:
     """Hält Cookies pro Länderseite und lädt Katalogseiten."""
 
@@ -239,9 +248,16 @@ class VintedClient:
             wait = self.delay - (time.monotonic() - self._last_request)
             if wait > 0:
                 time.sleep(wait)
-            self._last_request = time.monotonic()
-            self.requests += 1
-            return self._fetch(url)
+            for attempt in range(RETRIES + 1):
+                self._last_request = time.monotonic()
+                self.requests += 1
+                try:
+                    return self._fetch(url)
+                except _TransientError as e:
+                    if attempt == RETRIES:
+                        raise VintedError(str(e)) from e
+                    time.sleep(RETRY_WAIT[attempt])
+            raise AssertionError("unreachable")
 
     def _fetch(self, url: str) -> str:
         req = urllib.request.Request(url)
@@ -259,7 +275,10 @@ class VintedClient:
                 ) from e
             raise VintedError(f"HTTP {e.code} beim Laden von {url}") from e
         except urllib.error.URLError as e:
-            raise VintedError(f"Vinted nicht erreichbar: {e.reason}") from e
+            raise _TransientError(f"Vinted nicht erreichbar: {e.reason}") from e
+        except (TimeoutError, ConnectionError, http.client.HTTPException, OSError) as e:
+            # z. B. "The read operation timed out" mitten im Herunterladen einer Seite
+            raise _TransientError(f"Vinted antwortet nicht (Zeitüberschreitung oder Abbruch: {e})") from e
 
     def _warm_up(self, domain: str) -> None:
         if domain in self._warmed or self.cookie:

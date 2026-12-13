@@ -16,7 +16,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
-from .scraper import CONDITIONS, PER_PAGE, Listing, SearchQuery, VintedClient
+from .scraper import CONDITIONS, PER_PAGE, Listing, SearchQuery, VintedClient, VintedError
 
 CAP = 960            # Vinted liefert nicht mehr als 10 × 96 Treffer
 MAX_PAGES = 10
@@ -60,6 +60,7 @@ class CrawlResult:
     pages: int
     complete: bool                    # alles geladen
     stopped_reason: str = ""
+    errors: list = field(default_factory=list)
 
 
 def _int(v, default: int) -> int:
@@ -113,6 +114,18 @@ def crawl(client: VintedClient, query: SearchQuery, budget: int,
     leaves: list[Band] = []
     queue: deque[Band] = deque([Band(query.price_from or 0.0, query.price_to, list(query.conditions))])
     stopped = ""
+    errors: list[str] = []
+    MAX_ERRORS = 5
+
+    def failed(e: VintedError) -> bool:
+        """Fehler merken; True = Suche beenden (Vinted bremst oder zu viele Fehler)."""
+        nonlocal stopped
+        errors.append(str(e))
+        if "abgelehnt" in str(e):
+            stopped = "vinted_bremst"
+        elif len(errors) >= MAX_ERRORS:
+            stopped = "fehler"
+        return bool(stopped)
 
     def q_for(b: Band) -> SearchQuery:
         return replace(query, price_from=b.lo if b.lo > 0 else None, price_to=b.hi,
@@ -148,7 +161,13 @@ def crawl(client: VintedClient, query: SearchQuery, budget: int,
             stopped = "abgebrochen"
             break
         b = queue.popleft()
-        listings = fetch(b, 1)
+        try:
+            listings = fetch(b, 1)
+        except VintedError as e:
+            queue.append(b)          # später noch einmal versuchen
+            if failed(e):
+                break
+            continue
         if (b.total or 0) >= CAP:
             price_parts = _split_price(b, [l.price for l in listings])
             parts = price_parts or _split_condition(b, query.conditions)
@@ -176,6 +195,7 @@ def crawl(client: VintedClient, query: SearchQuery, budget: int,
     for b in queue:
         b.capped = True
         b.total = b.total or CAP
+        b.total_pages = b.total_pages or MAX_PAGES
         leaves.append(b)
 
     # 2) Restliche Seiten gleichmäßig über die Teilstücke verteilen (größte Lücke zuerst)
@@ -191,7 +211,13 @@ def crawl(client: VintedClient, query: SearchQuery, budget: int,
             break
         # Teilstück mit dem kleinsten geladenen Anteil zuerst
         b = min(open_bands, key=lambda x: len(x.listings) / max(1, x.total or 1))
-        got = fetch(b, b.pages_loaded + 1)
+        try:
+            got = fetch(b, b.pages_loaded + 1)
+        except VintedError as e:
+            b.total_pages = b.pages_loaded     # dieses Teilstück nicht weiter laden
+            if failed(e):
+                break
+            continue
         if len(got) < PER_PAGE:
             b.total_pages = b.pages_loaded
         report("lädt alle Seiten")
@@ -213,7 +239,8 @@ def crawl(client: VintedClient, query: SearchQuery, budget: int,
     complete = exact and all(remaining(b) == 0 for b in leaves)
     return CrawlResult(bands=leaves, listings=out, weights=weights, population=population,
                        population_exact=exact, raw_total=sum(b.total or 0 for b in leaves),
-                       pages=pages, complete=complete, stopped_reason=stopped)
+                       pages=pages, complete=complete, stopped_reason=stopped,
+                       errors=errors)
 
 
 def weighted_stats(prices_weights: list[tuple[float, float]]) -> dict:

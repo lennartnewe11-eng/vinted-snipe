@@ -681,9 +681,12 @@ function renderSearch() {
     : `Vinted zeigt pro Suche höchstens 960 Inserate. Das Tool hat die Suche deshalb in Preisbänder (und, wo nötig, nach Zustand) aufgeteilt und aus jedem Teil Inserate geladen. Durchschnitt und Median sind nach der Größe jedes Teils <b>hochgerechnet</b> und spiegeln damit alle ${popTxt} Inserate wider, nicht nur die geladenen.` +
       (d.population_exact ? '' : ' „mind.“: Einige Preisbänder lagen noch über der Grenze; eine höhere Gründlichkeit zerlegt sie weiter.') +
       (d.cancelled ? ' <b>Die Suche wurde abgebrochen, dies ist der Zwischenstand.</b>' : '');
+  const bremst = d.per_source.some(p => p.stopped === 'vinted_bremst' || /abgelehnt/.test(p.error || ''));
+  if (bremst) $('#coverageNote').innerHTML += ' <b>Vinted hat zwischendurch Anfragen abgelehnt; die Suche wurde vorzeitig beendet. Ein paar Minuten warten und erneut suchen.</b>';
+  else if ((d.warnings || []).length) $('#coverageNote').innerHTML += ` <b>Einige Seiten konnten nicht geladen werden (Vinted hat nicht rechtzeitig geantwortet) und wurden übersprungen.</b>`;
   $('#sourceTable').innerHTML = '<tr><th>Abfrage</th><th>Inserate auf Vinted</th><th>geladen</th><th>Abdeckung</th><th>Durchschnitt</th><th>Median</th></tr>' +
     d.per_source.map(p => `<tr><td>${esc(p.label)}${p.exact_brand ? ' <span class="origin" title="Vinted-Markenfilter statt Textsuche">exakte Marke</span>' : ''}</td>
-      <td>${p.exact ? '' : 'mind. '}${fmtShort(p.population)}</td><td>${fmtShort(p.loaded)}</td>
+      <td>${p.exact ? '' : 'mind. '}${fmtShort(p.population)}</td><td>${p.error ? '<span title="' + esc(p.error) + '">Fehler</span>' : fmtShort(p.loaded)}</td>
       <td>${p.population ? Math.min(100, Math.round(100 * p.loaded / p.population)) : 100} %</td><td>${fmt(p.mean, cur)}</td><td>${fmt(p.median, cur)}</td></tr>`).join('');
   renderChart(d.histogram, s.median, cur);
   renderSearchResults();

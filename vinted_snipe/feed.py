@@ -603,6 +603,28 @@ class FeedEngine:
         return bid
 
     # ---------- Suche (Tab "Suche") ----------
+    def _search_one(self, sq: SourceQuery, budget: int, report, cancelled, polled: dict):
+        """Eine Teilabfrage laden: schnell (2 Seiten) oder gründlich (Preisbänder)."""
+        self.prepare(sq)
+        matches = lambda l, sq=sq: sq.matches(l.title, l.brand)
+        if budget <= 2:
+            listings, pag = self.client.search(sq.query, pages=budget)
+            matched = [l for l in listings if matches(l)]
+            total = int(pag.get("total_entries") or 0) if str(pag.get("total_entries", "")).isdigit() else 0
+            share = len(matched) / len(listings) if listings else 0
+            population = max(len(matched), round(total * share))
+            res = {"listings": matched, "weights": {l.id: 1.0 for l in matched}, "population": population,
+                   "exact": total < 960, "pages": min(budget, max(1, -(-len(listings) // 96))),
+                   "complete": total and len(listings) >= total, "raw_total": total, "stopped": "",
+                   "errors": []}
+            baseline = bool(polled.get(sq.key) and time.time() - polled[sq.key] < 1800)
+            return res, baseline, sq.query.order == "newest_first"
+        r = crawl(self.client, sq.query, budget, matches=matches, progress=report, cancelled=cancelled)
+        res = {"listings": r.listings, "weights": r.weights, "population": r.population,
+               "exact": r.population_exact, "pages": r.pages, "complete": r.complete,
+               "raw_total": r.raw_total, "stopped": r.stopped_reason, "errors": r.errors}
+        return res, False, False
+
     def search(self, spec: dict, depth: str = "schnell", log: bool = True,
                progress=None, cancelled=lambda: False) -> dict:
         """depth: schnell (2 Seiten) | gruendlich | sehr_gruendlich | maximal (Seiten je Abfrage)."""
@@ -620,6 +642,8 @@ class FeedEngine:
         found: dict[int, set[str]] = {}
         weights: dict[int, float] = {}
         per_source = []
+        warnings: list[str] = []
+        stop_all = False
         state = {"source": 0, "sources": len(sources), "label": "", "pages": 0, "budget": budget * len(sources),
                  "loaded": 0, "known_total": 0, "phase": "startet"}
         done_pages = 0
@@ -635,25 +659,20 @@ class FeedEngine:
                 break
             state.update(source=i + 1, label=sq.label)
             report({"phase": "ermittelt Marke" if sq.brand else "startet", "pages": 0})
-            self.prepare(sq)
-            matches = lambda l, sq=sq: sq.matches(l.title, l.brand)
-            if budget <= 2:
-                listings, pag = self.client.search(sq.query, pages=budget)
-                matched = [l for l in listings if matches(l)]
-                total = int(pag.get("total_entries") or 0) if str(pag.get("total_entries", "")).isdigit() else 0
-                share = len(matched) / len(listings) if listings else 0
-                population = max(len(matched), round(total * share))
-                res = {"listings": matched, "weights": {l.id: 1.0 for l in matched}, "population": population,
-                       "exact": total < 960, "pages": min(budget, max(1, -(-len(listings) // 96))),
-                       "complete": total and len(listings) >= total, "raw_total": total, "stopped": ""}
-                baseline = bool(polled.get(sq.key) and time.time() - polled[sq.key] < 1800)
-                from_new = sq.query.order == "newest_first"
-            else:
-                r = crawl(self.client, sq.query, budget, matches=matches, progress=report, cancelled=cancelled)
-                res = {"listings": r.listings, "weights": r.weights, "population": r.population,
-                       "exact": r.population_exact, "pages": r.pages, "complete": r.complete,
-                       "raw_total": r.raw_total, "stopped": r.stopped_reason}
-                baseline, from_new = False, False
+            try:
+                res, baseline, from_new = self._search_one(sq, budget, report, cancelled, polled)
+            except VintedError as e:
+                warnings.append(f"{sq.label}: {e}")
+                per_source.append({"label": sq.label, "loaded": 0, "population": 0, "exact": False,
+                                   "complete": False, "pages": 0, "mean": None, "median": None,
+                                   "mean_clean": None, "exact_brand": False, "stopped": "fehler",
+                                   "error": str(e)})
+                if "abgelehnt" in str(e):
+                    break
+                continue
+            warnings.extend(f"{sq.label}: {e}" for e in res.get("errors", [])[:2])
+            if res["stopped"] == "vinted_bremst":
+                stop_all = True
             done_pages += res["pages"]
             matched = res["listings"]
             self.store.upsert_listings(matched, sq.query.domain, sq.key, from_new_feed=from_new, baseline=baseline)
@@ -670,6 +689,8 @@ class FeedEngine:
                                "mean": ws["mean"], "median": ws["median"], "mean_clean": ws["mean_clean"],
                                "exact_brand": "brand_ids[]" in sq.query.extra_params,
                                "stopped": res["stopped"]})
+            if stop_all:
+                break
         self.store.set_setting("polled", polled)
         report({"phase": "berechnet Vergleichspreise", "pages": 0})
         rows = list(self.store.get_listings(list(found)).values())
@@ -692,4 +713,4 @@ class FeedEngine:
                 "items_total": len(items), "currency": currency,
                 "population": population, "population_exact": all(p["exact"] for p in per_source),
                 "loaded": len(items), "complete": all(p["complete"] for p in per_source),
-                "cancelled": cancelled(), "fetched_at": time.time()}
+                "cancelled": cancelled(), "warnings": warnings, "fetched_at": time.time()}
