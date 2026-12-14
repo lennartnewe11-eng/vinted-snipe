@@ -20,23 +20,38 @@ Der Browser öffnet sich auf `http://localhost:8000/` mit dem Markt-Scanner. Die
 
 **Deals.** Inserate, die gerade zu haben sind, sortiert nach dem besten Deal. Jede Karte zeigt:
 
+* **Foto** des Inserats (fehlt es, holt der Scanner es bei der Nachprüfung von der Inseratsseite).
 * **Gewinn und Rendite:** Wiederverkaufswert minus Kaufpreis, Käuferschutz (0,70 € + 5 %) und
   Versand. Beim Weiterverkauf auf Vinted zahlt der nächste Käufer Gebühr und Versand.
-* **Worauf die Schätzung beruht:** z. B. „Nike mit ‚dunk‘: 23 Verkäufe · Median 78 €“. Verglichen
-  wird so genau wie möglich (Marke + Kategorie + Modellwort, dann gröber). Als Wert gilt das
-  40-%-Quantil, also bewusst vorsichtig.
+* **Womit verglichen wurde:** z. B. „Verglichen mit 18 ähnlichen Inseraten, davon 6 schon weg ·
+  Median 78 €“ und darunter drei der Vergleichsinserate mit Preis (grün „verkauft“, grau „weg“).
+  So siehst du sofort, ob der Vergleich passt.
+* **Wie verglichen wird:** gleiche Marke und Kategorie, dazu möglichst dieselben aussagekräftigen
+  Wörter im Titel. Seltene Wörter („dualshock“, „playstation4“, „ansley“) zählen viel, häufige
+  („schuhe“, „jacke“) wenig. Aus den bis zu 40 ähnlichsten wird der Preis geschätzt: bestätigte
+  Verkäufe zählen doppelt, schnell verschwundene Inserate (meist verkauft) 1,5-fach, anderer Zustand
+  weniger, mehrfach eingestellte Inserate nur einmal, Ausreißer gar nicht. Als Wiederverkaufswert
+  gilt das 40-%-Quantil, also bewusst vorsichtig. Konsole, Controller und Hülle derselben Marke
+  bewerten sich so nicht mehr gegenseitig.
+* Gibt es keine ähnlichen Inserate, schätzt das Tool nur **grob** nach Marke und Kategorie. Solche
+  Deals sind standardmäßig ausgeblendet (Filter „Nur mit ähnlichen Inseraten verglichen“).
 * **Verkaufschance** (Anteil, der binnen einer Woche verkauft wird) und **Sicherheit** (wie viele
   und wie einheitliche Vergleichsdaten es gibt).
 * Warnungen: **Fälschungsrisiko** (oft gefälschte Marke, auffällig billig), **defekt/Fake** im
   Titel, **Zubehör?** (Hülle, Armband, Kabel … würden sonst wie das Gerät bewertet). Verdächtige
   sind standardmäßig ausgeblendet.
 
-„Bester Deal“ = Gewinn × Sicherheit × Verkaufschance. Die obersten Deals werden vor dem Anzeigen
+„Bester Deal“ = Gewinn × Sicherheit × Verkaufschance × Plausibilität. Die **Verkaufschance** kommt
+aus Nachprüfungen und daraus, wie viele der ähnlichen Inserate schon weg sind (Nachfrage). Die
+**Plausibilität** sinkt, je weiter der Preis unter dem Median der Vergleiche liegt: echte
+Schnäppchen liegen meist 20–50 % darunter, bei 80 % darunter stimmt fast immer etwas nicht (anderes
+Produkt, Zubehör, Fake, Tippfehler). Doppelt eingestellte Inserate erscheinen nur einmal. Die obersten Deals werden vor dem Anzeigen
 auf Vinted nachgeprüft (✓ geprüft). Filter: Zeitraum, Gewinn ab, Kaufpreis bis, Rendite ab,
 Sicherheit, Bereich.
 
 **Markt.** Was die gesammelten Daten zeigen: neue Inserate und erkannte Verkäufe pro Stunde,
-Marken mit den meisten Verkäufen (Verkaufspreis, Angebotspreis, wie viel davon tatsächlich
+**Treffsicherheit der Schätzung** (jeder erkannte Verkauf wird geschätzt, ohne ihn selbst zu kennen,
+und mit dem echten Preis verglichen), Marken mit den meisten Verkäufen (Verkaufspreis, Angebotspreis, wie viel davon tatsächlich
 bezahlt wird, wie viele am ersten Tag weggehen, Verkaufsquote), Bereiche und was aus den besten
 Deals wurde.
 
@@ -66,9 +81,11 @@ Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
   Verkaufsdauer und Verkaufsquoten.
 * **Angebot vs. Verkauf:** Solange es wenige Verkäufe gibt, schätzt das Tool aus Angebotspreisen und
   rechnet sie mit dem gelernten Verhältnis Verkaufspreis : Angebotspreis herunter (anfangs 85 %).
+  Gelernt wird das Verhältnis, indem jeder Verkauf mit den Angebotspreisen ähnlicher Inserate
+  verglichen wird.
 * Inserate werden nach der Speicherdauer gelöscht (Standard 3 Tage). Gemessen: rund 500 neue
-  Inserate pro Minute, also gut 700.000 am Tag. Bild und Begründung werden nur bei möglichen Deals
-  gespeichert. Gemessen: knapp 400 Byte pro Inserat, also etwa 300 MB pro Tag und knapp 1 GB bei
+  Inserate pro Minute, also gut 700.000 am Tag. Bilder werden 12 Stunden lang gespeichert, danach
+  nur noch bei möglichen Deals; die Begründung nur bei möglichen Deals. Gemessen: knapp 400 Byte pro Inserat, also etwa 300 MB pro Tag und knapp 1 GB bei
   3 Tagen. Wer weniger Platz hat, stellt unter Einstellungen 1–2 Tage ein. Verkäufe,
   Prüfergebnisse und Tageszahlen bleiben dauerhaft (wenige MB).
 

@@ -55,6 +55,8 @@ class App:
         if self._insights and now - self._insights[0] < 60:
             return self._insights[1]
         data = overview(self.mstore, self.market.segments, now)
+        data["accuracy"] = self.market.index.accuracy
+        data["ratio"] = round(self.market.index.ratio_all, 2)
         self._insights = (now, data)
         return data
 
@@ -169,6 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                 f = {k: g(k) for k in ("max_age_h", "min_profit", "min_roi", "max_buy", "min_conf", "sort")}
                 f["roots"] = [r for r in params.get("root", []) if r]
                 f["hide_risky"] = g("hide_risky", "1") in ("1", "true")
+                f["similar_only"] = g("similar_only", "1") in ("1", "true")
                 return mk.deals(f, limit=int(g("limit", "120")))
             self._run(run)
         elif u.path == "/api/v3/pulse":

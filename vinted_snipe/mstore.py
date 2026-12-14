@@ -170,16 +170,10 @@ class MarketStore:
         if not scores:
             return
         with self.lock:
-            # Platz sparen: Begründung und Bild nur bei Inseraten mit (fast) Gewinn behalten
+            # Platz sparen: Begründung nur bei Inseraten mit Gewinn behalten (Bilder räumt prune() auf)
             self._db.executemany(
-                "UPDATE items SET value=?1, profit=?2, score=?3, basis=CASE WHEN ?2 > 0 THEN ?4 END, scored_at=?5, "
-                "image=CASE WHEN ?2 > -15 THEN image END WHERE id=?6", scores)
-
-    def drop_images(self, ids: list[int]) -> None:
-        if not ids:
-            return
-        with self.lock:
-            self._db.execute(f"UPDATE items SET image=NULL WHERE id IN ({','.join('?' * len(ids))})", ids)
+                "UPDATE items SET value=?1, profit=?2, score=?3, basis=CASE WHEN ?2 > 0 THEN ?4 END, scored_at=?5 "
+                "WHERE id=?6", scores)
 
     def mark_gone(self, ids: list[int], now: float) -> list[int]:
         if not ids:
@@ -210,8 +204,8 @@ class MarketStore:
         with self.lock:
             self._db.execute(
                 "UPDATE items SET status=?, checked_at=?, check_due=NULL, price=?, cat_path=COALESCE(?, cat_path), "
-                "favs=COALESCE(?, favs) WHERE id=?",
-                (status, now, price, cat_path, d.favourites, item["id"]))
+                "favs=COALESCE(?, favs), image=COALESCE(image, ?) WHERE id=?",
+                (status, now, price, cat_path, d.favourites, getattr(d, "photo", "") or None, item["id"]))
             self._db.execute("INSERT INTO checks VALUES (?,?,?,?,?,?,?)",
                              (item["id"], now, age_h, item["brand_key"], item["cat"], price, sold))
             if sold == 1:
@@ -276,10 +270,12 @@ class MarketStore:
 
     # ---------- Grundlage für die Bewertung ----------
     def asks(self, since: float, limit: int = 300000) -> list[tuple]:
-        """(brand_key, cat, cond, title, price) der zuletzt gesehenen Inserate."""
+        """(id, brand_key, cat, cond, title, price, weg) der zuletzt gesehenen Inserate, neueste zuerst.
+        weg = 1: binnen 2 Tagen aus den Listen verschwunden (meist verkauft, aber nicht nachgeprüft)."""
         with self.lock:
             return self._db.execute(
-                "SELECT brand_key, cat, cond, title, price_first FROM items WHERE first_seen >= ? "
+                "SELECT id, brand_key, cat, cond, title, price_first, "
+                "status='weg' AND gone_at - first_seen < 172800 FROM items WHERE first_seen >= ? "
                 "ORDER BY first_seen DESC LIMIT ?", (since, limit)).fetchall()
 
     def sales_since(self, since: float) -> list[dict]:
@@ -325,6 +321,9 @@ class MarketStore:
         self.roll_daily(now)
         with self.lock:
             n = self._db.execute("DELETE FROM items WHERE first_seen < ?", (now - keep_days * 86400,)).rowcount
+            # Bilder nur so lange behalten, wie ein Inserat noch ein Deal werden kann (spart Platz)
+            self._db.execute("UPDATE items SET image=NULL WHERE first_seen < ? AND image IS NOT NULL "
+                             "AND (profit IS NULL OR profit <= 0)", (now - 12 * 3600,))
             self._db.execute("DELETE FROM checks WHERE ts < ?", (now - 120 * 86400,))
         return n
 

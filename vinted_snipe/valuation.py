@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import re
+from array import array
 from dataclasses import dataclass, field
 
 from .analysis import normalize
@@ -131,31 +132,86 @@ def quantile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (i - lo)
 
 
+def wquantile(pairs: list[tuple[float, float]], q: float) -> float:
+    """Gewichtetes Quantil; pairs = [(wert, gewicht)], nach Wert sortiert. Zwischen den
+    Gewichts-Mittelpunkten benachbarter Werte wird linear interpoliert."""
+    total = sum(w for _, w in pairs)
+    if not pairs or total <= 0:
+        return 0.0
+    target, acc, prev = q * total, 0.0, None
+    for v, w in pairs:
+        mid = acc + w / 2
+        if target <= mid:
+            if prev is None:
+                return v
+            pv, pmid = prev
+            return pv + (v - pv) * (target - pmid) / max(1e-9, mid - pmid)
+        prev, acc = (v, mid), acc + w
+    return pairs[-1][0]
+
+
+K_NEIGH = 40          # höchstens so viele ähnliche Inserate
+MIN_SIM = 0.3         # ab dieser Titel-Ähnlichkeit (0..1) zählt ein Inserat als vergleichbar
+MAX_POSTINGS = 500    # je Wort nur die neuesten so vielen Inserate durchsuchen
+IDF_CAP = 3.0         # höchstes Gewicht eines Titelworts
+UNKNOWN_W = 1.5       # Gewicht eines Worts, das in der Vergleichsgruppe nie vorkommt
+INFO_FULL = 3.0       # so viel Aussagekraft (Wortgewichte) braucht ein Titel für volle Sicherheit
+MIN_EFF = 4.0         # so viele (gewichtete) Vergleiche braucht eine Schätzung aus ähnlichen Inseraten
+
+
 @dataclass
 class Valuation:
     value: float = 0.0          # vorsichtiger Wiederverkaufswert
     median: float = 0.0
     n: int = 0
+    n_sold: int = 0             # davon bestätigte Verkäufe
+    n_gone: int = 0             # davon schon weg (verkauft oder schnell verschwunden)
     source: str = ""            # "verkauft" | "angebote"
+    method: str = ""            # "ähnlich" (vergleichbare Inserate) | "grob" (Marke/Kategorie)
     level: str = ""             # Beschreibung der Vergleichsgruppe
     spread: float = 1.0         # Streuung (IQR / Median)
+    sim: float = 0.0            # mittlere Titel-Ähnlichkeit der Vergleiche
     p_sell: float = 0.35        # Chance, innerhalb einer Woche zu verkaufen
     p_fast: float = 0.0         # Anteil der Verkäufe innerhalb von 24 Std.
     conf: float = 0.0           # 0..1, wie belastbar die Schätzung ist
     flags: list[str] = field(default_factory=list)
+    comps: list[dict] = field(default_factory=list)   # Beispiele der Vergleiche (für die Anzeige)
 
 
 class MarketIndex:
-    """Preis- und Verkaufsstatistik je Vergleichsgruppe, aus den gespeicherten Marktdaten."""
+    """Vergleichsdaten aus den gespeicherten Marktdaten.
+
+    Kern ist eine Suche nach **ähnlichen Inseraten**: gleiche Marke und Kategorie, und im Titel
+    möglichst dieselben aussagekräftigen Wörter (seltene Wörter wie „dualshock“ oder „playstation4“
+    zählen viel, häufige wie „schuhe“ wenig). Aus den ähnlichsten 40 wird der Preis geschätzt –
+    Verkäufe zählen doppelt, gleicher Zustand voll, anderer Zustand weniger.
+    Reicht das nicht, wird grob mit Marke/Kategorie verglichen, mit deutlich weniger Sicherheit.
+    """
 
     def __init__(self, cat_root: dict[int, str] | None = None):
         self.cat_root = cat_root or {}
+        # Dokumente (Angebote und Verkäufe)
+        self.d_id = array("q")
+        self.d_price = array("d")
+        self.d_sale = bytearray()       # 1 = bestätigter Verkauf
+        self.d_gone = bytearray()       # 1 = schnell verschwunden (vermutlich verkauft)
+        self.d_acc = bytearray()
+        self.d_cond: list[str] = []
+        self.d_title: list[str] = []
+        self.d_dup = array("q")
+        self.d_norm = array("d")
+        self.d_hours: dict[int, float] = {}
+        self.gid: dict[tuple, int] = {}
+        self.gsize: list[int] = []
+        self.post: dict[tuple, list[int]] = {}
+        # grobe Gruppen (Rückfall)
         self.ask: dict[tuple, list[float]] = {}
         self.sold: dict[tuple, list[float]] = {}
         self.fast: dict[tuple, list[int]] = {}
         self.sell_obs: dict[tuple, list[int]] = {}    # [verkauft, geprüft] aus Nachprüfungen
         self.ratio: dict[str, float] = {}             # Verkaufs- zu Angebotspreis je Hauptbereich
         self.ratio_all = 0.85
+        self.accuracy: dict = {}
         self.built = 0.0
         self.n_asks = 0
         self.n_sales = 0
@@ -163,74 +219,193 @@ class MarketIndex:
     def root(self, cat) -> str:
         return self.cat_root.get(cat or 0, "")
 
-    def _keys(self, b: str, cat, cond: str, tokens: list[str]) -> list[tuple]:
+    @staticmethod
+    def _keys(b: str, cat, cond: str, root: str) -> list[tuple]:
         keys = []
         if b:
-            keys += [("bt", b, cat, t) for t in tokens]
-            keys += [("bcc", b, cat, cond), ("bc", b, cat), ("br", b, self.root(cat))]
+            keys += [("bcc", b, cat, cond), ("bc", b, cat), ("br", b, root)]
         keys += [("cc", cat, cond), ("c", cat)]
         return keys
 
+    # ---------- Aufbau ----------
+    def _add_doc(self, did, b, cat, cond, title, price, sale, hours, tmp_tokens, gone=False) -> None:
+        g = self.gid.get((b, cat))
+        if g is None:
+            g = self.gid[(b, cat)] = len(self.gsize)
+            self.gsize.append(0)
+        self.gsize[g] += 1
+        i = len(self.d_id)
+        toks = title_tokens(title, b)
+        self.d_id.append(did or 0)
+        self.d_price.append(float(price))
+        self.d_sale.append(1 if sale else 0)
+        self.d_gone.append(1 if gone else 0)
+        nt = normalize(title or "")
+        self.d_acc.append(1 if ACCESSORY_RE.search(nt) else 0)
+        self.d_cond.append(cond)
+        self.d_title.append(title or "")
+        self.d_dup.append(hash((g, nt, round(float(price)))) & 0x7FFFFFFFFFFFFFFF)
+        if sale:
+            self.d_hours[i] = hours or 0.0
+        for t in toks:
+            self.post.setdefault((g, t), []).append(i)
+        tmp_tokens.append((g, toks))
+
+    def _idf(self, g: int, t: str) -> float:
+        p = self.post.get((g, t))
+        n = self.gsize[g]
+        # gedeckelt: sonst bestimmt ein einziges seltenes Füllwort („retro“, „top“) die Ähnlichkeit allein
+        # Wörter, die in der Gruppe nie vorkommen, zählen mäßig: sie machen den Titel anders, aber
+        # oft sind es nur Füllwörter
+        return min(IDF_CAP, math.log((n + 1) / len(p))) if p else UNKNOWN_W
+
     def build(self, asks, sales, checks, now: float) -> "MarketIndex":
+        """asks: (id, brand_key, cat, cond, title, price) – neueste zuerst; sales: dicts."""
+        sales = sorted(sales, key=lambda s: -(s.get("ts") or 0))
+        sale_ids = {s.get("id") for s in sales if s.get("id")}
+        tmp: list[tuple[int, list[str]]] = []
         ask: dict[tuple, list[float]] = {}
-        for b, cat, cond, title, price in asks:
-            if not price or price <= 0:
+        sold: dict[tuple, list[float]] = {}
+        fast: dict[tuple, list[int]] = {}
+        for s in sales:
+            b, cg = s["brand_key"] or "", cond_group(s["cond"])
+            self._add_doc(s.get("id"), b, s["cat"], cg, s["title"], s["price"], True, s.get("hours"), tmp)
+            for k in self._keys(b, s["cat"], cg, self.root(s["cat"])):
+                sold.setdefault(k, []).append(s["price"])
+                f = fast.setdefault(k, [0, 0])
+                f[0] += 1 if (s.get("hours") or 0) <= 24 else 0
+                f[1] += 1
+        n_asks = 0
+        for row in asks:
+            if len(row) == 7:
+                did, b, cat, cond, title, price, gone = row
+            else:
+                (did, b, cat, cond, title, price), gone = (row if len(row) == 6 else (None, *row)), 0
+            if not price or price <= 0 or (did and did in sale_ids):
                 continue
-            b = b or ""
-            for k in self._keys(b, cat, cond_group(cond), title_tokens(title, b) if b else []):
+            b, cg = b or "", cond_group(cond)
+            n_asks += 1
+            self._add_doc(did, b, cat, cg, title, price, False, None, tmp, gone=bool(gone))
+            for k in self._keys(b, cat, cg, self.root(cat)):
                 ask.setdefault(k, []).append(price)
         for v in ask.values():
             v.sort()
-        sold: dict[tuple, list[float]] = {}
-        fast: dict[tuple, list[int]] = {}
-        ratios: dict[str, list[float]] = {}
-        for s in sales:
-            b = s["brand_key"] or ""
-            for k in self._keys(b, s["cat"], cond_group(s["cond"]), title_tokens(s["title"], b) if b else []):
-                sold.setdefault(k, []).append(s["price"])
-                f = fast.setdefault(k, [0, 0])
-                f[0] += 1 if (s["hours"] or 0) <= 24 else 0
-                f[1] += 1
-            ref = ask.get(("bc", b, s["cat"])) if b else ask.get(("cc", s["cat"], cond_group(s["cond"])))
-            if ref and len(ref) >= MIN_ASK:
-                ratios.setdefault(self.root(s["cat"]), []).append(s["price"] / max(1.0, quantile(ref, 0.4)))
         for v in sold.values():
             v.sort()
+        # Länge der Titel-Vektoren (für die Ähnlichkeit)
+        idf_cache: dict[tuple, float] = {}
+        norms = array("d")
+        for g, toks in tmp:
+            s2 = 0.0
+            for t in toks:
+                w = idf_cache.get((g, t))
+                if w is None:
+                    w = idf_cache[(g, t)] = self._idf(g, t)
+                s2 += w * w
+            norms.append(math.sqrt(s2))
+        self.d_norm = norms
+        del tmp, idf_cache
+        # Wortlisten kompakt speichern (spart rund die Hälfte des Speichers)
+        for k, v in self.post.items():
+            self.post[k] = array("i", v)
+        self.ask, self.sold, self.fast = ask, sold, fast
+        # Verkaufsquote aus Nachprüfungen (nach ≥ 2 Tagen)
         obs: dict[tuple, list[int]] = {}
         for b, cat, age_h, outcome in checks:
             if outcome < 0 or age_h < 48:
-                continue            # gelöscht zählt nicht; Verkaufsquote aus Prüfungen nach ≥ 2 Tagen
+                continue
             b = b or ""
             for k in ([("bc", b, cat), ("br", b, self.root(cat))] if b else []) + [("c", cat), ("all",)]:
                 o = obs.setdefault(k, [0, 0])
                 o[0] += outcome
                 o[1] += 1
-        all_r = [r for rs in ratios.values() for r in rs]
-        if len(all_r) >= 20:
-            self.ratio_all = max(0.5, min(1.1, sorted(all_r)[len(all_r) // 2]))
-        self.ratio = {k: max(0.5, min(1.1, sorted(v)[len(v) // 2])) for k, v in ratios.items() if len(v) >= 20}
-        self.ask, self.sold, self.fast, self.sell_obs = ask, sold, fast, obs
-        self.built, self.n_asks, self.n_sales = now, len(asks), len(sales)
+        self.sell_obs = obs
+        self.n_asks, self.n_sales = n_asks, len(sales)
+        self._learn_ratio(sales)
+        self.built = now
+        self.accuracy = self.backtest(sales[:400])
         return self
 
-    # ---------- Bewertung eines Inserats ----------
-    def _best_token(self, b: str, cat, tokens: list[str]) -> str | None:
-        base = self.ask.get(("bc", b, cat))
-        if not base or len(base) < MIN_ASK:
-            return None
-        med = quantile(base, 0.5)
-        best, best_score = None, 0.0
-        for t in tokens:
-            v = self.ask.get(("bt", b, cat, t))
-            if not v or len(v) < 5 or len(v) > 0.9 * len(base):
-                continue            # zu selten oder in fast jedem Titel (sagt nichts aus)
-            dev = abs(math.log(max(0.5, quantile(v, 0.5)) / max(0.5, med)))
-            if dev < 0.15:
+    def _learn_ratio(self, sales: list[dict]) -> None:
+        """Wie viel unter dem Angebotspreis ähnlicher Inserate wird tatsächlich verkauft?"""
+        ratios: dict[str, list[float]] = {}
+        for s in sales[:2000]:
+            b = s["brand_key"] or ""
+            nb = self._neighbours(b, s["cat"], title_tokens(s["title"], b), cond_group(s["cond"]),
+                                  exclude=s.get("id"), asks_only=True)
+            if len(nb) < 4:
                 continue
-            s = dev * min(1.0, len(v) / 20)
-            if s > best_score:
-                best, best_score = t, s
-        return best
+            pairs = sorted((self.d_price[d], w) for d, _, w in nb)
+            ref = wquantile(pairs, 0.5)
+            if ref > 0:
+                ratios.setdefault(self.root(s["cat"]), []).append(s["price"] / ref)
+        all_r = sorted(r for rs in ratios.values() for r in rs)
+        if len(all_r) >= 20:
+            self.ratio_all = max(0.5, min(1.1, all_r[len(all_r) // 2]))
+        self.ratio = {k: max(0.5, min(1.1, sorted(v)[len(v) // 2])) for k, v in ratios.items() if len(v) >= 20}
+
+    def backtest(self, sales: list[dict]) -> dict:
+        """Treffsicherheit: jeden Verkauf schätzen, ohne ihn selbst zu kennen, und mit dem echten Preis vergleichen."""
+        errs, reached = [], 0
+        for s in sales:
+            v = self.value(s["title"], s["brand_key"] or "", s["cat"], s["cond"], exclude_id=s.get("id"),
+                           p_sell=False)
+            if not v.n or not v.median:
+                continue
+            errs.append(abs(s["price"] - v.median) / max(1.0, s["price"]))
+            reached += s["price"] >= v.value
+        if len(errs) < 10:
+            return {"n": len(errs)}
+        errs.sort()
+        return {"n": len(errs), "mdape": round(errs[len(errs) // 2], 3),
+                "within25": round(sum(e <= 0.25 for e in errs) / len(errs), 3),
+                "reached": round(reached / len(errs), 3)}
+
+    # ---------- Ähnliche Inserate ----------
+    def _neighbours(self, b: str, cat, tokens: list[str], cg: str, exclude=None,
+                    asks_only: bool = False) -> list[tuple[int, float, float]]:
+        """[(doc, ähnlichkeit, gewicht)], ähnlichste zuerst."""
+        g = self.gid.get((b, cat))
+        if g is None or not tokens:
+            return []
+        n = self.gsize[g]
+        qw = [(t, self._idf(g, t)) for t in tokens]
+        qnorm = math.sqrt(sum(w * w for _, w in qw))
+        if qnorm <= 0:
+            return []
+        acc: dict[int, float] = {}
+        for t, w in qw:
+            p = self.post.get((g, t))
+            if not p or w < 0.05 or (n >= 20 and len(p) > 0.6 * n):
+                continue
+            w2 = w * w
+            for d in p[:MAX_POSTINGS]:
+                acc[d] = acc.get(d, 0.0) + w2
+        cand = []
+        for d, s in acc.items():
+            dn = self.d_norm[d]
+            if not dn:
+                continue
+            sim = s / (qnorm * dn)
+            if sim >= MIN_SIM:
+                cand.append((sim, d))
+        cand.sort(reverse=True)
+        out, seen = [], set()
+        for sim, d in cand:
+            if exclude and self.d_id[d] == exclude:
+                continue
+            if asks_only and self.d_sale[d]:
+                continue
+            if not self.d_sale[d]:
+                if self.d_dup[d] in seen:      # gleiches Inserat mehrfach eingestellt: nur einmal zählen
+                    continue
+                seen.add(self.d_dup[d])
+            kind = 2.0 if self.d_sale[d] else (1.5 if self.d_gone[d] else 1.0)
+            w = sim * sim * kind * (1.0 if self.d_cond[d] == cg else 0.6)
+            out.append((d, sim, w))
+            if len(out) >= K_NEIGH:
+                break
+        return out
 
     def p_sell(self, b: str, cat) -> float:
         prior_n, p = 6.0, 0.35
@@ -243,20 +418,85 @@ class MarketIndex:
                 p = (o[0] + prior_n * p) / (o[1] + prior_n)
         return max(0.02, min(0.98, p))
 
-    def value(self, title: str, brand: str, cat, cond: str) -> Valuation:
+    def value(self, title: str, brand: str, cat, cond: str, exclude_id=None, p_sell: bool = True) -> Valuation:
         b = brand_key(brand)
         cg = cond_group(cond)
+        ratio = self.ratio.get(self.root(cat), self.ratio_all)
+        v = Valuation()
+        v.p_sell = self.p_sell(b, cat) if p_sell else 0.35
+        acc_title = bool(ACCESSORY_RE.search(normalize(title or "")))
+        toks = title_tokens(title, b)
+        nb = self._neighbours(b, cat, toks, cg, exclude=exclude_id)
+        # Wie viel sagt der Titel überhaupt? „Carte Pokémon“ oder „Jacke“ passt zu vielem
+        g = self.gid.get((b, cat))
+        info = math.sqrt(sum(self._idf(g, t) ** 2 for t in toks if (g, t) in self.post)) if g is not None else 0.0
+        # Verkaufspreis zählt wie er ist; schnell verschwundene liegen zwischen Angebot und Verkauf
+        k_gone = (1 + ratio) / 2
+        pts = [(self.d_price[d] * (1.0 if self.d_sale[d] else k_gone if self.d_gone[d] else ratio), w, d, sim)
+               for d, sim, w in nb]
+        if pts:
+            # Ausreißer weg (falsch eingestellte Preise, Bundles, Zubehör im Hauptartikel …)
+            med = wquantile(sorted((p, w) for p, w, _, _ in pts), 0.5)
+            pts = [x for x in pts if med / 2.5 <= x[0] <= med * 2.5]
+        sw = sum(x[1] for x in pts)
+        n_eff = sw * sw / sum(x[1] ** 2 for x in pts) if pts else 0.0
+        if len(pts) >= 4 and n_eff >= MIN_EFF:
+            pairs = sorted((p, w) for p, w, _, _ in pts)
+            v.method = "ähnlich"
+            v.median = wquantile(pairs, 0.5)
+            v.value = wquantile(pairs, 0.4)
+            v.spread = (wquantile(pairs, 0.75) - wquantile(pairs, 0.25)) / max(1.0, v.median)
+            v.n = len(pts)
+            v.n_sold = sum(1 for x in pts if self.d_sale[x[2]])
+            sale_w = sum(x[1] for x in pts if self.d_sale[x[2]]) / sw
+            gone_w = sum(x[1] for x in pts if self.d_gone[x[2]]) / sw
+            v.source = "verkauft" if sale_w >= 0.5 else "angebote"
+            v.sim = sum(x[3] * x[1] for x in pts) / sw
+            # Nachfrage: wie viele der ähnlichen Inserate sind schon weg (verkauft/verschwunden)?
+            v.n_gone = sum(1 for x in pts if self.d_sale[x[2]] or self.d_gone[x[2]])
+            if p_sell:
+                local = min(0.95, 1.5 * v.n_gone / len(pts))
+                v.p_sell = (6 * v.p_sell + len(pts) * local) / (6 + len(pts))
+            hours = [self.d_hours[x[2]] for x in pts if self.d_sale[x[2]]]
+            if len(hours) >= 3:
+                v.p_fast = sum(h <= 24 for h in hours) / len(hours)
+            v.level = f"{brand + ' · ' if b else ''}{v.n} ähnliche Inserate"
+            v.comps = [{"t": self.d_title[x[2]][:70], "p": round(self.d_price[x[2]], 2),
+                        "s": 1 if self.d_sale[x[2]] else 2 if self.d_gone[x[2]] else 0}
+                       for x in sorted(pts, key=lambda x: -x[3])[:4]]
+            conf = min(1.0, n_eff / 10) * (0.4 + 0.6 * min(1.0, v.sim / 0.6)) * (1 - min(0.6, v.spread / 2))
+            if info < INFO_FULL:
+                conf *= max(0.25, info / INFO_FULL)
+                if info < 2.0:
+                    v.flags.append("Titel sehr allgemein")
+            if sale_w + 0.5 * gone_w < 0.3:
+                conf *= 0.8          # fast nur Angebote: Verkaufspreis ist geschätzt
+            if acc_title and sum(x[1] for x in pts if self.d_acc[x[2]]) / sw < 0.5:
+                conf *= 0.4
+                v.flags.append("Zubehör?")
+        else:
+            self._coarse(v, b, brand, cat, cg, ratio)
+            if not v.n:
+                return v
+            conf = min(1.0, v.n / 15) * (1 - min(0.6, v.spread / 2)) * 0.45
+            if v.source == "angebote":
+                conf *= 0.8
+            if acc_title:
+                conf *= 0.4
+                v.flags.append("Zubehör?")
+            v.flags.append("nur grob verglichen")
+        if not b:
+            conf *= 0.6
+            v.flags.append("ohne Marke")
+        v.conf = round(conf, 3)
+        return v
+
+    def _coarse(self, v: Valuation, b: str, brand: str, cat, cg: str, ratio: float) -> None:
+        """Rückfall: Marke/Kategorie ohne Titelvergleich."""
         levels: list[tuple[tuple, str]] = []
         if b:
-            t = self._best_token(b, cat, title_tokens(title, b))
-            if t:
-                levels.append((("bt", b, cat, t), f"{brand} mit „{t}“"))
-            levels += [(("bcc", b, cat, cg), f"{brand}, Zustand {cg}"), (("bc", b, cat), f"{brand} in dieser Kategorie"),
-                       (("br", b, self.root(cat)), f"{brand} in {self.root(cat) or 'allen Kategorien'}")]
-        levels += [(("cc", cat, cg), f"ähnliche Artikel ohne Marke, Zustand {cg}"),
-                   (("c", cat), "ähnliche Artikel ohne Marke")]
-        v = Valuation()
-        used = None
+            levels += [(("bcc", b, cat, cg), f"{brand}, Zustand {cg}"), (("bc", b, cat), f"{brand} in dieser Kategorie")]
+        levels += [(("cc", cat, cg), f"Kategorie, Zustand {cg}")] if not b else []
         for key, label in levels:
             sold = self.sold.get(key) or []
             ask = self.ask.get(key) or []
@@ -266,43 +506,35 @@ class MarketIndex:
                 vals, v.source = ask, "angebote"
             else:
                 continue
-            med = quantile(vals, 0.5)
-            v.median = med
-            v.value = quantile(vals, 0.4)
-            v.spread = (quantile(vals, 0.75) - quantile(vals, 0.25)) / max(1.0, med)
-            if v.source == "angebote":
-                r = self.ratio.get(self.root(cat), self.ratio_all)
-                v.value *= r
-                v.median *= r
-            v.n, v.level, used = len(vals), label, key[0]
+            k = 1.0 if v.source == "verkauft" else ratio
+            v.method = "grob"
+            v.median = quantile(vals, 0.5) * k
+            v.value = quantile(vals, 0.4) * k
+            v.spread = (quantile(vals, 0.75) - quantile(vals, 0.25)) / max(1.0, quantile(vals, 0.5))
+            v.n, v.level = len(vals), label
             f = self.fast.get(key)
             if f and f[1] >= 3:
                 v.p_fast = f[0] / f[1]
-            break
-        if not v.n:
-            return v
-        conf = min(1.0, v.n / 15) * (1 - min(0.6, v.spread / 2))
-        if v.source == "angebote":
-            conf *= 0.75
-        if not b:
-            conf *= 0.5
-            v.flags.append("ohne Marke")
-        if used != "bt" and ACCESSORY_RE.search(normalize(title)):
-            conf *= 0.4             # vermutlich Zubehör: Vergleich mit dem Hauptartikel trügt
-            v.flags.append("Zubehör?")
-        if used == "br":
-            conf *= 0.8             # nur Marke im Hauptbereich: Jacke und T-Shirt gemischt
-        elif b and used in ("cc", "c"):
-            conf *= 0.6             # Marke unbekannt im Markt: nur Kategorie-Preise
-            v.flags.append("Marke noch ohne Vergleichsdaten")
-        v.conf = round(conf, 3)
-        v.p_sell = self.p_sell(b, cat)
-        return v
+            return
+
+
+def plausibility(price: float, median: float) -> float:
+    """Je weiter ein Preis unter vergleichbaren liegt, desto eher stimmt der Vergleich nicht
+    (anderes Produkt, Zubehör, Fake, Tippfehler). Echte Schnäppchen liegen meist 20–50 % darunter."""
+    if not median:
+        return 1.0
+    r = price / median
+    if r >= 0.5:
+        return 1.0
+    if r >= 0.2:
+        return 0.25 + 0.75 * (r - 0.2) / 0.3
+    return 0.15
 
 
 def assess(item: dict, idx: MarketIndex, ship_in: float = SHIP_IN) -> dict:
     """Gewinn-Einschätzung für ein Inserat (dict mit title, brand, cat, cond, price, fee)."""
-    v = idx.value(item["title"], item.get("brand") or "", item.get("cat"), item.get("cond") or "")
+    v = idx.value(item["title"], item.get("brand") or "", item.get("cat"), item.get("cond") or "",
+                  exclude_id=item.get("id"))
     price = float(item["price"])
     fee = item.get("fee")
     fee = float(fee) if fee is not None else buyer_fee(price)
@@ -316,22 +548,25 @@ def assess(item: dict, idx: MarketIndex, ship_in: float = SHIP_IN) -> dict:
         return {"value": None, "profit": None, "score": None, "roi": None, "buy": round(buy, 2),
                 "basis": {"text": "noch zu wenig Vergleichsdaten", "flags": flags}}
     profit = v.value - buy
-    risky = False
+    plaus = plausibility(price, v.median)
     if v.median and price < 0.3 * v.median:
         flags.append("auffällig billig")
-        risky = True
     if b in FAKE_PRONE and v.median and price < 0.45 * v.median:
         flags.append("Fälschungsrisiko")
-        risky = True
+        plaus *= 0.5
     score = profit * v.conf * (0.35 + 0.65 * v.p_sell)
     if profit > 0:
-        if risky:
-            score *= 0.3
+        score *= plaus
         if "defekt/Fake-Hinweis im Titel" in flags:
             score *= 0.1
-    basis = {"text": f"{v.level}: {v.n} {'Verkäufe' if v.source == 'verkauft' else 'Angebote'}",
-             "source": v.source, "n": v.n, "median": round(v.median, 2), "spread": round(v.spread, 2),
+    if v.method == "ähnlich":
+        what = f"{v.n} ähnlichen Inseraten" + (f", davon {v.n_gone} schon weg" if v.n_gone else "")
+        text_ = f"Verglichen mit {what}"
+    else:
+        text_ = f"Nur grob: {v.level}, {v.n} {'Verkäufe' if v.source == 'verkauft' else 'Angebote'}"
+    basis = {"text": text_, "method": v.method, "source": v.source, "n": v.n, "n_sold": v.n_sold, "n_gone": v.n_gone,
+             "median": round(v.median, 2), "spread": round(v.spread, 2), "sim": round(v.sim, 2),
              "p_sell": round(v.p_sell, 2), "p_fast": round(v.p_fast, 2), "conf": v.conf, "flags": flags,
-             "fee": round(fee, 2), "ship": ship_in}
+             "fee": round(fee, 2), "ship": ship_in, "plaus": round(plaus, 2), "comps": v.comps}
     return {"value": round(v.value, 2), "profit": round(profit, 2), "score": round(score, 3),
             "roi": round(profit / buy, 3) if buy else None, "buy": round(buy, 2), "basis": basis}

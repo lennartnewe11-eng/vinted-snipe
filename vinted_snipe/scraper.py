@@ -472,6 +472,7 @@ class ItemDetails:
     category_path: list[str] = field(default_factory=list)
     price: float | None = None     # aktueller (bei verkauften: letzter) Preis laut Inseratsseite
     closed: bool = False           # nicht mehr kaufbar (verkauft, ausgeblendet oder reserviert)
+    photo: str = ""                # Hauptfoto (Vorschau 310x430)
 
 
 _OFFER_NUM_RE = re.compile(r"(\d+)\s*(?:\w+\s+){0,3}?(?:Angebot|offre|offer|oferta|offert|aanbod|ofert)", re.I)
@@ -562,6 +563,11 @@ def parse_item_html(html: str) -> ItemDetails:
     if m:
         d.price = float(m.group(1))
     d.closed = '"is_closed":true' in text or d.can_buy is False
+    # Hauptfoto: zuerst die 310x430-Vorschau des Hauptbilds, sonst das og:image
+    m = re.search(r'"is_main":true,"thumbnails":\[.*?"url":"(https://images\d?\.vinted\.net/t/[^"]*?/310x430/[^"]+)"', text[:3_000_000]) \
+        or re.search(r'<meta property="og:image" content="([^"]+)"', html)
+    if m:
+        d.photo = m.group(1).replace("\\u0026", "&").replace("&amp;", "&")
     m = re.search(r'"summary_brand","id":"(\d+)"', text)
     if m:
         d.brand_id = m.group(1)

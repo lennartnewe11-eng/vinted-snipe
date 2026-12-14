@@ -378,9 +378,6 @@ class MarketEngine:
                     gained += max(0.0, a["score"])
                     seg.best = max(seg.best, a["profit"] or 0)
         self.store.set_scores(scores)
-        # ohne Vergleichsdaten kein Deal: Bild nicht speichern (spart viel Platz)
-        scored = {sc[5] for sc in scores}
-        self.store.drop_images([i for i in new_ids if i not in scored])
         # Deals nach 45 Min. nachprüfen: so lernt der Scanner, wie schnell gute Angebote weggehen
         deals = [sc[5] for sc in scores if sc[1] is not None and sc[1] >= 10 and sc[2] >= 2]
         self.store.schedule_check(deals, now + 2700)
@@ -465,11 +462,17 @@ class MarketEngine:
         rows = self.store.top(now - max_age_h * 3600, limit=1500, min_profit=float(f.get("min_profit") or 0))
         cfg = self.config
         roots = set(f.get("roots") or [])
-        out = []
+        out, seen = [], set()
         for r in rows:
             if r["status"] != "aktiv":
                 continue
             basis = _loads(r["basis"])
+            if f.get("similar_only", True) and basis.get("method") != "ähnlich":
+                continue                  # nur grob (Marke/Kategorie) geschätzt: zu unsicher
+            dup = (normalize(r["title"]), r["price"], r["brand_key"])
+            if dup in seen:               # dasselbe Inserat mehrfach eingestellt
+                continue
+            seen.add(dup)
             buy = r["price"] + (r["fee"] or 0) + cfg["ship_in"]
             roi = (r["profit"] or 0) / buy if buy else 0
             if f.get("max_buy") and buy > float(f["max_buy"]):
@@ -499,9 +502,11 @@ class MarketEngine:
         out.sort(key=key)
         out = out[:limit]
         # die obersten vor dem Anzeigen auf "noch zu haben" prüfen lassen
-        self.verify = [d["id"] for d in out[:12] if not d["checked_at"] or now - d["checked_at"] > 900][:12]
+        # (Inserate ohne Bild zuerst: die Prüfung holt das Foto von der Inseratsseite)
+        top = [d for d in out[:40] if not d["checked_at"] or now - d["checked_at"] > 900]
+        self.verify = [d["id"] for d in sorted(top, key=lambda d: bool(d["image"]))][:12]
         return {"items": out, "index_ready": bool(self.index.built), "n_asks": self.index.n_asks,
-                "n_sales": self.index.n_sales}
+                "n_sales": self.index.n_sales, "accuracy": self.index.accuracy}
 
     def pulse(self) -> dict:
         now = time.time()

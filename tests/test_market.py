@@ -3,8 +3,10 @@ import unittest
 
 from vinted_snipe.market import MarketEngine, build_segments
 from vinted_snipe.mstore import MarketStore
-from vinted_snipe.scraper import ItemDetails, Listing
-from vinted_snipe.valuation import MarketIndex, assess, brand_key, title_tokens
+import json
+
+from vinted_snipe.scraper import ItemDetails, Listing, parse_item_html
+from vinted_snipe.valuation import MarketIndex, assess, brand_key, plausibility, title_tokens
 
 CATS = [
     {"id": 5, "title": "Herren", "path": "Herren", "depth": 0, "parent": None},
@@ -40,7 +42,8 @@ class ValuationTest(unittest.TestCase):
     def test_model_word_sets_the_price(self):
         idx = self.index()
         v = idx.value("Nike Dunk Low Retro", "Nike", 1242, "Sehr gut")
-        self.assertIn("dunk", v.level)
+        self.assertEqual(v.method, "ähnlich")
+        self.assertTrue(all("Dunk" in c["t"] for c in v.comps))
         self.assertGreater(v.value, 60)
         v2 = idx.value("Nike Revolution 5", "Nike", 1242, "Gut")
         self.assertLess(v2.value, 30)
@@ -61,7 +64,8 @@ class ValuationTest(unittest.TestCase):
                   "hours": 3} for _ in range(6)]
         v = self.index(sales).value("Nike Dunk Low", "Nike", 1242, "Sehr gut")
         self.assertEqual(v.source, "verkauft")
-        self.assertAlmostEqual(v.value, 70.0)
+        self.assertEqual(v.n_sold, 6)
+        self.assertLess(v.value, 76)            # Verkäufe ziehen unter die Angebotspreise (90 € × 0,85)
         self.assertEqual(v.p_fast, 1.0)
 
     def test_suspicious_and_defect_items_are_damped(self):
@@ -151,7 +155,8 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn(3002, ids)                      # kein Gewinn
         top = res["items"][0]
         self.assertGreater(top["profit"], 15)
-        self.assertIn("dunk", top["basis"]["text"])
+        self.assertEqual(top["basis"]["method"], "ähnlich")
+        self.assertTrue(all("Dunk" in c["t"] for c in top["basis"]["comps"]))   # nur mit Dunks verglichen
         self.assertEqual(eng.verify[0], 3001)            # wird vor dem Anzeigen nachgeprüft
         # das Schnäppchen ist beim nächsten Abruf weg -> Nachprüfung -> verkauft
         fake.lists["1242"] = [L(3003, 60, "Nike Air Max 90")] + [dear] + base
@@ -197,6 +202,70 @@ class EngineTest(unittest.TestCase):
         store.prune(time.time(), 7)
         self.assertIsNone(store.get(1))
         self.assertEqual(len(store.sales_since(0)), 1)
+
+
+class SimilarityTest(unittest.TestCase):
+    """Konsole, Controller und Hülle derselben Marke dürfen sich nicht gegenseitig bewerten."""
+
+    def index(self):
+        rows = []
+        for i in range(25):
+            rows.append((100 + i, "playstation", 3026, "Sehr gut", f"PlayStation 4 Slim 500GB Konsole {i % 3}", 140 + i % 7, 0))
+            rows.append((200 + i, "playstation", 3026, "Sehr gut", f"Controller DualShock 4 PS4 schwarz", 25 + i % 5, i % 3 == 0))
+            rows.append((300 + i, "playstation", 3026, "Sehr gut", f"PlayStation 2 Konsole mit Spielen", 55 + i % 9, 0))
+        return MarketIndex({3026: "Elektronik › Videospiele & Konsolen"}).build(rows, [], [], time.time())
+
+    def test_products_are_valued_by_similar_titles(self):
+        idx = self.index()
+        ps4 = idx.value("Sony PlayStation 4 slim 1TB", "PlayStation", 3026, "Gut")
+        ctrl = idx.value("PS4 Controller DualShock 4 Original", "PlayStation", 3026, "Gut")
+        ps2 = idx.value("Playstation 2 slim Konsole", "PlayStation", 3026, "Gut")
+        self.assertEqual((ps4.method, ctrl.method, ps2.method), ("ähnlich",) * 3)
+        self.assertGreater(ps4.median, 110)
+        self.assertLess(ctrl.median, 40)
+        self.assertTrue(40 < ps2.median < 70)
+        self.assertGreater(ctrl.n_gone, 0)            # schnell verschwundene zählen als Nachfrage
+
+    def test_own_listing_and_relistings_do_not_count(self):
+        idx = self.index()
+        v = idx.value("Controller DualShock 4 PS4 schwarz", "PlayStation", 3026, "Sehr gut", exclude_id=200)
+        self.assertNotIn(200, [idx.d_id[d] for d, _, _ in idx._neighbours(
+            "playstation", 3026, title_tokens("Controller DualShock 4 PS4 schwarz", "PlayStation"), "sehr gut", exclude=200)])
+        self.assertLessEqual(v.n, 5)                  # 25 gleiche Titel mit 5 Preisen = 5 Vergleiche
+
+    def test_unknown_product_gets_no_confident_value(self):
+        idx = self.index()
+        v = idx.value("Lenkrad Thrustmaster T150", "PlayStation", 3026, "Gut")
+        self.assertNotEqual(v.method, "ähnlich")
+
+    def test_far_below_comparables_is_less_plausible(self):
+        self.assertEqual(plausibility(60, 100), 1.0)
+        self.assertLess(plausibility(25, 100), 0.5)
+        self.assertLess(plausibility(10, 100), plausibility(25, 100))
+
+
+class ImageTest(unittest.TestCase):
+    def test_photo_from_item_page(self):
+        payload = json.dumps({"photos": [{"is_main": True, "thumbnails": [
+            {"type": "thumb70x100", "url": "https://images1.vinted.net/t/01_ab/70x100/x.webp?s=1"},
+            {"type": "thumb310x430", "url": "https://images1.vinted.net/t/01_ab/310x430/x.webp?s=2"}]}]},
+                             separators=(",", ":"))      # wie bei Vinted: ohne Leerzeichen
+        html = f"<script>self.__next_f.push([1,{json.dumps(payload)}])</script>"
+        self.assertEqual(parse_item_html(html).photo, "https://images1.vinted.net/t/01_ab/310x430/x.webp?s=2")
+
+    def test_images_are_kept_for_deals_and_filled_on_check(self):
+        store = MarketStore(":memory:")
+        now = time.time()
+        rows = [{"id": i, "title": "x", "brand": "Nike", "brand_key": "nike", "seg": "1242", "cat": 1242, "size": "",
+                 "cond": "Gut", "price": 20.0, "fee": 1.7, "image": f"img{i}" if i else None, "favs": 0, "business": 0}
+                for i in range(3)]
+        store.upsert(rows, now - 20 * 3600)
+        store.set_scores([(40, 15, 3, "{}", now, 1), (10, -12, -1, "{}", now, 2)])
+        store.prune(now, 3)
+        self.assertEqual(store.get(1)["image"], "img1")          # Deal: Bild bleibt
+        self.assertIsNone(store.get(2)["image"])                 # kein Gewinn, älter als 12 Std.: Platz sparen
+        store.record_check(store.get(0), ItemDetails(photo="https://images1.vinted.net/p.webp"), now)
+        self.assertEqual(store.get(0)["image"], "https://images1.vinted.net/p.webp")
 
 
 if __name__ == "__main__":
