@@ -137,7 +137,9 @@ def brand_key(brand: str) -> str:
 
 
 def cond_group(cond: str) -> str:
-    return CONDITION_GROUP.get(normalize(cond or "").strip(), "gebraucht")
+    # Vinted schreibt "Neu, mit Etikett" – Satzzeichen weg, sonst landet "neu" bei "gebraucht"
+    key = " ".join(re.findall(r"[a-z]+", normalize(cond or "")))
+    return CONDITION_GROUP.get(key, "gebraucht")
 
 
 def buyer_fee(price: float) -> float:

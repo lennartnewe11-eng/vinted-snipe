@@ -39,6 +39,8 @@ class App:
         self.market = MarketEngine(self.mstore, VintedClient(delay=delay), categories=self.categories)
         self.mode = self.mstore.get_setting("mode", "markt")
         self._insights: tuple[float, dict] | None = None
+        self.build = ""
+        self.wach = None                   # Wachhalter (Mac wach halten), setzt serve()
         if start_feed:
             self.set_mode(self.mode)
 
@@ -103,6 +105,11 @@ class App:
             items = self.market.client.fetch_categories(domain)      # ohne Login
             self.store.set_setting(key, {"ts": time.time(), "items": items})
             return items
+
+
+def _catalog_url(q) -> str:
+    from .scraper import build_catalog_url
+    return build_catalog_url(q, 1)
 
 
 def _filters(params: dict) -> dict:
@@ -182,11 +189,30 @@ class Handler(BaseHTTPRequestHandler):
                 return mk.deals(f, limit=int(g("limit", "120")))
             self._run(run)
         elif u.path == "/api/v3/pulse":
-            self._run(lambda: {**mk.pulse(), "mode": self.app.mode})
+            self._run(lambda: {**mk.pulse(), "mode": self.app.mode, "build": self.app.build,
+                               "system": self.app.wach.status() if self.app.wach else {}})
         elif u.path == "/api/v3/market":
             self._run(self.app.insights)
         elif u.path == "/api/v3/segments":
-            self._run(lambda: {"segments": mk.segment_table()})
+            self._run(lambda: {"segments": mk.segment_table(), "splits": mk.split_log[-20:]})
+        elif u.path == "/api/v3/boerse":
+            def run():
+                ov = mk.boerse.overview()
+                targeted = {q.query.get("ticker"): q for q in list(mk.tq.values()) if q.query}
+                return {**ov, "busy": "boerse" in mk.inflight,
+                        "targeted": {tid: {"polls": q.polls, "rate": round(q.rate, 2)} for tid, q in targeted.items()}}
+            self._run(run)
+        elif u.path == "/api/v3/boerse/families":
+            self._run(lambda: {"families": mk.boerse.family_list()})
+        elif u.path == "/api/v3/boerse/detail":
+            def run():
+                d = mk.boerse.detail(g("id"))
+                q = mk.tq.get("t:" + g("id"))
+                if q is not None:
+                    d["targeted"] = {"text": q.query.get("text"), "polls": q.polls, "items": q.items,
+                                     "url": _catalog_url(mk.query_for(q))}
+                return d
+            self._run(run)
         elif u.path == "/api/v3/config":
             self._json(200, {**mk.config, "mode": self.app.mode, "backup_dir_effective": mk.backup_dir(),
                              "last_backup": mk.backup_info})
@@ -269,6 +295,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/api/v3/mode":
             self._run(lambda: self.app.set_mode(str(self._body().get("mode"))))
+            return
+        if u.path.startswith("/api/v3/boerse/"):
+            def run():
+                body = self._body()
+                act = u.path.rsplit("/", 1)[1]
+                b = mk.boerse
+                if act == "custom":
+                    t = b.save_custom(body)
+                    mk.last_watch = 0.0
+                    return {"ticker": t}
+                if act == "pin":
+                    b.pin(str(body.get("id")), bool(body.get("on")))
+                    mk.last_watch = 0.0
+                    return {"ok": True}
+                if act == "delete":
+                    b.delete(str(body.get("id")))
+                    mk.last_watch = 0.0
+                    return {"ok": True}
+                if act == "refresh":
+                    mk.last_boerse = 0.0
+                    mk._wake.set()
+                    return {"ok": True}
+                raise ValueError("unbekannte Aktion")
+            self._run(run)
             return
         if u.path == "/api/v3/run":
             for s in mk.segments.values():
@@ -362,11 +412,33 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, delay: float = 1.0,
-          db_path=DEFAULT_DB):
-    Handler.app = App(db_path=db_path, delay=delay)
-    httpd = ThreadingHTTPServer((host, port), Handler)
+          db_path=DEFAULT_DB, service: bool = False, keep_awake: bool = True):
+    from . import dienst
+    if service:
+        dienst.redirect_output()
     url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}/"
-    print(f"Vinted Snipe läuft auf {url}  (Beenden mit Strg+C)")
+    # Läuft schon eine Instanz (z. B. der Hintergrunddienst)? Dann nicht doppelt scannen.
+    if dienst.port_open(port, "127.0.0.1" if host in ("0.0.0.0", "") else host):
+        inst = dienst.running_instance(port)
+        if not inst:
+            print(f"Port {port} ist belegt. Starte mit einem anderen Port, z. B.: python3 -m vinted_snipe web --port 8080")
+            raise SystemExit(1)
+        if service:
+            print("Vinted Snipe läuft schon (vermutlich in einem Terminal-Fenster) – der Dienst wartet.")
+            raise SystemExit(1)
+        print(f"Vinted Snipe läuft schon im Hintergrund: {url}")
+        if inst.get("build") and inst.get("build") != dienst.build_id():
+            print("Hinweis: Im Hintergrund läuft eine andere Programmversion als diese hier. Aktualisieren mit:\n"
+                  "  python3 -m vinted_snipe dienst start")
+        if open_browser:
+            webbrowser.open(url)
+        return
+    Handler.app = App(db_path=db_path, delay=delay)
+    Handler.app.build = dienst.build_id()
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    Handler.app.wach = dienst.Wachhalter(service=service, enabled=keep_awake)   # erst, wenn der Port sicher ist
+    Handler.app.wach.start()
+    print(f"Vinted Snipe läuft auf {url}" + ("  (Hintergrunddienst)" if service else "  (Beenden mit Strg+C)"))
     print(f"Daten: {Handler.app.store.path}")
     print(f"Sicherungen: {Handler.app.market.backup_dir()}")
     if open_browser:
@@ -384,6 +456,7 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
     except KeyboardInterrupt:
         print("\nBeendet.")
     finally:
+        Handler.app.wach.stop()            # Ruhezustand wieder erlauben
         Handler.app.engine.stop()
         Handler.app.market.stop()
         try:                               # beim Beenden noch einmal sichern

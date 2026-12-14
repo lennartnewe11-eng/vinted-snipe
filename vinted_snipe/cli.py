@@ -86,6 +86,17 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch öffnen")
     w.add_argument("--delay", type=float, default=1.0, help="Pause zwischen Seitenabrufen (Sek.)")
     w.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
+    w.add_argument("--dienst", action="store_true", help=argparse.SUPPRESS)   # vom Hintergrunddienst gesetzt
+    w.add_argument("--schlaf-erlauben", action="store_true",
+                   help="Mac nicht wach halten, während das Programm läuft")
+
+    d = sub.add_parser("dienst", help="Dauerbetrieb auf dem Mac: im Hintergrund, auch zugeklappt")
+    d.add_argument("aktion", nargs="?", default="status", choices=["start", "stop", "status", "entfernen", "log"])
+    d.add_argument("--port", type=int, default=8000)
+    d.add_argument("--zugeklappt", choices=["ja", "nein"], help="ohne Rückfrage festlegen")
+    d.add_argument("--mit-akku", action="store_true", help="zugeklappt auch ohne Netzteil weiterlaufen")
+    d.add_argument("--akku-min", type=int, default=30, help="mit Akku nur bis zu diesem Ladestand (Prozent)")
+    d.add_argument("--no-browser", action="store_true", help="Oberfläche danach nicht öffnen")
 
     s = sub.add_parser("search", help="Suche in der Kommandozeile")
     s.add_argument("query", nargs="*", help="Suchbegriff, z. B. nike dunk")
@@ -118,6 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd == "dienst":
+        from . import dienst
+        if args.zugeklappt is not None:
+            args.zugeklappt = args.zugeklappt == "ja"
+        return dienst.main(args)
     if args.cmd == "search":
         try:
             return cmd_search(args)
@@ -127,7 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     from .server import serve
     if args.cmd == "web":
         kw = {"db_path": args.db} if args.db else {}
-        serve(args.host, args.port, open_browser=not args.no_browser, delay=args.delay, **kw)
+        serve(args.host, args.port, open_browser=not args.no_browser, delay=args.delay,
+              service=args.dienst, keep_awake=not args.schlaf_erlauben, **kw)
     else:
         serve()
     return 0

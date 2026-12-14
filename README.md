@@ -1,9 +1,11 @@
 # Vinted Snipe
 
-**Version 3: Markt-Scanner.** Durchsucht ganz Vinted ohne gespeicherte Suchen nach den Inseraten
-mit dem **meisten Gewinn beim Weiterverkauf** – egal welche Kategorie oder welches Produkt. Alles,
-was er dabei sieht, wird gespeichert und ausgewertet: Verkaufspreise, Verkaufsquoten und
+**Version 3: Markt-Scanner mit Börse.** Durchsucht ganz Vinted ohne gespeicherte Suchen nach den
+Inseraten mit dem **meisten Gewinn beim Weiterverkauf** – egal welche Kategorie oder welches Produkt.
+Alles, was er dabei sieht, wird gespeichert und ausgewertet: Verkaufspreise, Verkaufsquoten und
 Verkaufsdauer je Marke und Kategorie. Mit jedem erkannten Verkauf werden die Schätzungen genauer.
+Daraus berechnet die **Börse** Tageskurse für Produkte und Marken und Indizes für Kategorien. Auf
+dem Mac läuft der Scanner auf Wunsch **dauerhaft im Hintergrund**, auch zugeklappt.
 
 ## Start
 
@@ -15,6 +17,49 @@ python3 -m vinted_snipe
 
 Der Browser öffnet sich auf `http://localhost:8000/` mit dem Markt-Scanner. Die Daten liegen in
 `~/.vinted-snipe/` (`market.db` für den Markt, `data.db` für das alte Radar).
+
+## Dauerbetrieb auf dem Mac (auch zugeklappt)
+
+Damit der Scanner ohne offenes Terminal-Fenster weiterläuft – nach dem Schließen des Fensters, nach
+einem Neustart und auf Wunsch auch mit zugeklapptem MacBook –, richtest du ihn einmal als
+Hintergrunddienst ein. Im Terminal, im Programmordner (dort, wo der Ordner `vinted_snipe` liegt):
+
+```bash
+python3 -m vinted_snipe dienst start
+```
+
+* Das Programm wird nach `~/.vinted-snipe/programm` kopiert und als LaunchAgent gestartet. macOS
+  erlaubt Hintergrundprogrammen ohne Nachfrage keinen Zugriff auf „Dokumente“ oder „Downloads“,
+  deshalb die Kopie. macOS startet den Dienst nach einem Absturz selbst neu und nach einem Neustart,
+  sobald du angemeldet bist. Eventuell meldet macOS „Hintergrundobjekt hinzugefügt“: Das ist dieser
+  Dienst, bitte erlaubt lassen.
+* Die Oberfläche bleibt unter `http://localhost:8000/`. Das Terminal-Fenster kannst du schließen.
+* **Zugeklappt:** Beim Zuklappen schläft ein MacBook sofort ein, `caffeinate` hilft dagegen nicht.
+  `dienst start` fragt deshalb, ob der Scanner den Ruhezustand ausschalten darf
+  (`pmset -a disablesleep`). Dafür ist einmal dein Mac-Passwort nötig: Es wird eine Freigabe in
+  `/etc/sudoers.d/vinted-snipe` angelegt, die genau zwei Befehle ohne Passwort erlaubt,
+  `pmset -a disablesleep 1` und `pmset -a disablesleep 0`, sonst nichts.
+* Der Ruhezustand ist nur aus, solange der Scanner läuft **und** der Mac am Netzteil hängt. Ziehst du
+  bei zugeklapptem Mac das Netzteil, schläft er sofort ein. Mit `--mit-akku` läuft er auch mit Akku
+  weiter, bis noch 30 % übrig sind (andere Grenze: `--akku-min 40`). Beim Beenden des Scanners
+  schläft der Mac wieder wie gewohnt.
+* Zugeklappt schaltet der Scanner den Bildschirm aus. Ein zugeklappter, wacher Mac wird trotzdem
+  warm: nicht in eine Tasche oder unter eine Decke legen.
+* Ohne Dienst hält das Programm den Mac wach, solange es im Terminal läuft (`--schlaf-erlauben`
+  schaltet das ab). Den Stand zeigt Einstellungen → Dauerbetrieb (Mac).
+
+| Befehl | Was er tut |
+|---|---|
+| `python3 -m vinted_snipe dienst start` | einrichten und starten, auch nach einem Update |
+| `python3 -m vinted_snipe dienst status` | läuft er? Ruhezustand, Strom, letzte Protokollzeilen |
+| `python3 -m vinted_snipe dienst stop` | beenden, der Mac schläft wieder normal |
+| `python3 -m vinted_snipe dienst entfernen` | wie `stop`, dazu Programmkopie und Freigabe löschen (die Daten bleiben) |
+| `python3 -m vinted_snipe dienst log` | Protokoll anzeigen |
+
+**Update:** Neue ZIP wie gewohnt herunterladen und entpacken, dann im neuen Ordner `dienst start`
+ausführen. Der laufende Dienst wird angehalten (dabei gesichert) und mit der neuen Version neu
+gestartet. Startest du die neue Version stattdessen im Terminal, während der Dienst läuft, öffnet
+sich nur die Oberfläche des Dienstes, mit einem Hinweis auf die andere Programmversion.
 
 ## Markt-Scanner (Startseite)
 
@@ -57,12 +102,16 @@ und mit dem echten Preis verglichen), Marken mit den meisten Verkäufen (Verkauf
 bezahlt wird, wie viele am ersten Tag weggehen, Verkaufsquote), Bereiche und was aus den besten
 Deals wurde.
 
-**Bereiche.** Der Scanner teilt Vinted in rund 135 Bereiche (z. B. „Herren › Schuhe › Sneaker“,
-„Elektronik › Videospiele & Konsolen“). Kinderkleidung, Unterwäsche und Ähnliches bleiben außen
-vor. Einzelne Bereiche kannst du auslassen.
+**Börse.** Tageskurse für Produkte und Marken, Indizes für Kategorien (siehe [Börse](#börse)).
+
+**Bereiche.** Der Scanner teilt Vinted in rund 140 Bereiche (z. B. „Herren › Schuhe › Sneaker“,
+„Elektronik › Videospiele & Konsolen“, „Sport › Fahrradfahren“). Belebte Bereiche teilt er von selbst
+in ihre Unterkategorien, dazu kommen gezielte Abfragen für die Börse (siehe „Wie er sucht“).
+Kinderkleidung, Unterwäsche und Ähnliches bleiben außen vor. Einzelne Bereiche kannst du auslassen.
 
 **Einstellungen.** Mindestpreis (Standard 10 €), Höchstpreis als Budget pro Kauf (filtert schon bei
-Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Preisvorschläge, Speicherdauer.
+Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Preisvorschläge, Speicherdauer, gezielte
+Abfragen für die Börse, Stand des Dauerbetriebs.
 
 **Ohne Login.** Der Markt-Scanner ruft Vinted immer ohne Login ab, auch wenn im alten Radar ein
 Vinted-Cookie gespeichert ist. Vinteds AGB verbieten automatisierte Abrufe (Bots, Scraping, Data
@@ -79,6 +128,18 @@ Internetverbindung.
   ab (mit einer Seite mehr, wenn dort alles neu ist). Neue Bereiche bekommen erst einmal eine Chance,
   und jeder kommt mindestens stündlich dran, damit die Marktdaten vollständig bleiben.
 * Bremst Vinted, pausiert der Scanner und senkt das Tempo von selbst.
+* **Feiner werden:** Vinted nennt in der Liste nicht die Kategorie eines Inserats, sie kommt vom
+  abgefragten Bereich. Belebte Bereiche teilt der Scanner deshalb von selbst in ihre
+  Unterkategorien, z. B. „Videospiele & Konsolen“ in Konsolen, Spiele, Zubehör usw. Das passiert bei
+  Elektronik, Sammler- und Designerartikeln, Home, Sport, Medien und Spielzeug ab 6 neuen Inseraten
+  pro Minute, bei Mode ab 15 (bis zu drei Ebenen tief). So wissen Marktdaten und Börse genauer, was
+  ein Inserat ist. Bewertet wird weiter mit allen Daten des ursprünglichen Bereichs, damit genug
+  Vergleiche da sind. Die Aufteilung bleibt nach einem Neustart erhalten.
+* **Gezielte Abfragen:** Für die 25 umsatzstärksten Börsen-Produkte und deine Merkliste sucht der
+  Scanner zusätzlich gezielt nach Marke und Modell in ihrer Kategorie (z. B. „Nintendo Switch OLED“
+  in Konsolen). Die Marke fragt er per Markenfilter ab, sobald er ihre Vinted-Kennung von einer
+  Inseratsseite kennt, sonst als Suchwort. Das bringt mehr Daten und mehr erkannte Verkäufe je Wert.
+  Standard: 12 % der Anfragen, einstellbar unter Einstellungen → Börse: gezielte Abfragen.
 
 ### Wie er den Markt lernt
 
@@ -131,6 +192,49 @@ Internetverbindung.
   3 Tagen. Wer weniger Platz hat, stellt unter Einstellungen 1–2 Tage ein. Verkäufe,
   Prüfergebnisse, Tageszahlen und alle Inserate mit bekanntem Ausgang (verkauft, verschwunden,
   gelöscht, nachgeprüft – Tabelle „history“) bleiben dauerhaft.
+
+### Börse
+
+Die Börse macht aus den gesammelten Daten Kurse, wie bei Aktien, nur für Produkte auf Vinted.
+
+* **Werte:**
+  * **Produkte** erkennt das Tool selbst aus den Titeln: Wörter, die fast nur bei einer Marke in
+    einer Kategorie vorkommen („Dunk“ bei Nike-Sneakern, „501“ bei Levi's, „Airwrap“ bei Dyson),
+    dazu häufige Zusätze („Dunk Low“, „Air Force 1“). Produkte mit sehr breiter Preisspanne (z. B.
+    Spiele und Konsolen gemischt) werden verworfen.
+  * **Marken** je Kategorie („Nike · Sneaker“), Damen und Herren zusammen.
+  * **Eigene Werte** legst du mit „+ Eigener Wert“ an: Marke, Wörter, die im Titel vorkommen müssen,
+    ausgeschlossene Wörter, Kategorien und Preisspanne.
+  * Mit ★ kommt ein Wert auf die **Merkliste**; Merkliste-Werte fragt der Scanner gezielt ab.
+* **Kurs** = geschätzter Verkaufspreis eines typischen Artikels in sehr gutem Zustand:
+  * Je Wert und Tag werden die neuen Angebote und die erkannten Verkäufe (nach Abzug der üblichen
+    Preisvorschläge) zusammengefasst und **dauerhaft** gespeichert, auch wenn die Inserate selbst
+    nach der Speicherdauer gelöscht werden.
+  * Preise anderer Zustände werden umgerechnet (die Faktoren lernt das Tool aus den Daten),
+    Ausreißer fallen weg. Angebotspreise zählen mit dem gemessenen Verhältnis von Verkaufs- zu
+    Angebotspreis, ein Verkauf so viel wie drei Angebote.
+  * Der Kurs wird wie bei einem Kalman-Filter geglättet: Tage mit wenigen Daten verschieben ihn kaum.
+    Das Band um den Kurs zeigt die Unsicherheit (95 %).
+  * **Nur neue Inserate zählen als Angebot:** beim ersten Sehen höchstens 6 Stunden alt (geschätzt
+    aus der Inserats-ID). Alte Ladenhüter, die der Scanner z. B. beim Start sieht, sind oft zu teuer
+    und würden den Kurs nach oben ziehen.
+* **Indizes** wie ein Aktienindex: Start = 100, danach der nach Umsatz gewichtete Durchschnitt der
+  Kursänderungen aller Marken-Werte, für den ganzen Markt („Vinted gesamt“), die Hauptbereiche
+  (Damen, Herren, Elektronik …), Kategorien und Marken. Eine andere Mischung (heute mehr teure,
+  morgen mehr billige Inserate) verfälscht ihn so nicht.
+* **Tabelle:** Kurs mit Band, Veränderung über 1, 7 und 30 Tage, Angebote pro Tag, Verkäufe der
+  letzten 7 Tage, typische Zeit bis zum Verkauf und Verlauf. Sortierbar nach Umsatz, Gewinnern,
+  Verlierern, Verkäufen und schnellstem Verkauf.
+* **Klick auf einen Wert:** Kursverlauf mit Band, erkannten Verkäufen als Punkte und den Angeboten
+  pro Tag darunter (auch als Tabelle). Dazu aktuelle Angebote 15–60 % unter Kurs (noch billiger ist
+  fast immer ein anderes Produkt oder ein Fake), die letzten Verkäufe mit Link und die Kriterien
+  des Werts.
+* **Neu berechnet** wird alle 30 Minuten, nach neuen Werten gesucht alle 6 Stunden. Werte, deren
+  Preis unter dem 1,5-Fachen des Mindestpreises liegt, legt die Börse nicht an: Billigere Inserate
+  lädt der Scanner gar nicht, der Kurs wäre verzerrt.
+* **Geduld:** Am ersten Tag gibt es nur Tageswerte. Veränderungen über 7 und 30 Tage erscheinen,
+  sobald die Daten so weit zurückreichen. Je länger der Scanner läuft, desto ruhiger und genauer
+  werden die Kurse.
 
 ### Daten sichern und exportieren
 

@@ -8,6 +8,7 @@ Eigene Datei (``market.db`` neben ``data.db``), damit das alte Radar unberührt 
 * ``daily``  – Tageszahlen je Marke und Kategorie, damit Trends auch nach dem Löschen bleiben
 * ``history`` – Inserate mit bekanntem Ausgang (verkauft, verschwunden, gelöscht, nachgeprüft); bleiben
   dauerhaft, auch wenn ``items`` nach der Speicherdauer aufgeräumt wird
+* ``tickers`` / ``ticks`` – Börse: Werte (Produkte, Marken, eigene) und ihre Tageswerte (dauerhaft)
 
 Sicherungen (``backup``) kopieren die dauerhaften Tabellen in eine eigene kleine Datei.
 """
@@ -111,6 +112,32 @@ CREATE TABLE IF NOT EXISTS history (
     gone_at     REAL,
     checked_at  REAL
 );
+
+CREATE TABLE IF NOT EXISTS tickers (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,          -- produkt | marke | eigen
+    name       TEXT,
+    data       TEXT,                   -- JSON: Marke, Kategorie, Wörter, Kategorien …
+    created    REAL,
+    seen       REAL,                   -- zuletzt beim Suchen nach Werten bestätigt
+    pinned     INTEGER DEFAULT 0,      -- Merkliste (wird gezielt abgefragt)
+    hidden     INTEGER DEFAULT 0,
+    backfilled INTEGER DEFAULT 0       -- ältere Verkäufe schon nachgetragen
+);
+
+CREATE TABLE IF NOT EXISTS ticks (
+    ticker    TEXT NOT NULL,
+    day       TEXT NOT NULL,
+    n_new     INTEGER,                 -- neu gesehene Inserate
+    ask_med   REAL,                    -- Angebotspreise (auf „sehr gut“ umgerechnet)
+    ask_p25   REAL,
+    ask_p75   REAL,
+    n_sold    INTEGER,                 -- erkannte Verkäufe
+    sold_med  REAL,                    -- geschätzt bezahlt (auf „sehr gut“ umgerechnet)
+    hours_med REAL,                    -- Stunden bis zum Verkauf
+    PRIMARY KEY (ticker, day)
+);
+CREATE INDEX IF NOT EXISTS ticks_day ON ticks(day);
 
 CREATE TABLE IF NOT EXISTS snapshots (
     seg  TEXT PRIMARY KEY,
@@ -379,7 +406,7 @@ class MarketStore:
                 "WHERE first_seen < ? AND (status != 'aktiv' OR checked_at IS NOT NULL)", (before,)).rowcount
 
     # ---------- Sichern und Exportieren ----------
-    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings")
+    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings", "tickers", "ticks")
 
     def backup(self, dest_dir, full: bool = False, keep: int = 14, now: float | None = None) -> dict:
         """Sicherung in eine eigene Datei. Standard: nur die dauerhaften Daten (Verkäufe, Prüfungen,
@@ -391,8 +418,12 @@ class MarketStore:
         prefix = "vinted-markt-komplett-" if full else "vinted-markt-"
         fn = dest / f"{prefix}{stamp}.db"
         tmp = fn.with_suffix(".tmp")
-        if tmp.exists():
-            tmp.unlink()
+        for t in dest.glob(prefix + "*.tmp"):      # Reste abgebrochener Sicherungen
+            try:
+                if t == tmp or now - t.stat().st_mtime > 3600:
+                    t.unlink()
+            except OSError:
+                pass
         with self.lock:
             self.archive(now)                      # was bisher bekannt ist, kommt mit in die Sicherung
             if full:
@@ -484,3 +515,103 @@ class MarketStore:
     def query(self, sql: str, *args) -> list[sqlite3.Row]:
         with self.lock:
             return self._db.execute(sql, args).fetchall()
+
+    # ---------- Börse ----------
+    _TCOLS = ("id", "kind", "name", "created", "seen", "pinned", "hidden", "backfilled")
+
+    def _ticker(self, r) -> dict:
+        d = json.loads(r["data"] or "{}")
+        d.update({k: r[k] for k in self._TCOLS})
+        return d
+
+    def tickers(self) -> list[dict]:
+        with self.lock:
+            return [self._ticker(r) for r in self._db.execute("SELECT * FROM tickers")]
+
+    def ticker(self, tid: str) -> dict | None:
+        with self.lock:
+            r = self._db.execute("SELECT * FROM tickers WHERE id=?", (tid,)).fetchone()
+        return self._ticker(r) if r else None
+
+    def upsert_tickers(self, items: list[dict], now: float, custom: bool = False) -> None:
+        """Werte anlegen oder auffrischen. Merkliste/ausgeblendet bleiben erhalten (außer bei eigenen)."""
+        with self.lock:
+            self._db.execute("BEGIN")
+            try:
+                for t in items:
+                    data = json.dumps({k: v for k, v in t.items() if k not in self._TCOLS}, ensure_ascii=False)
+                    self._db.execute(
+                        "INSERT INTO tickers (id, kind, name, data, created, seen, pinned) VALUES (?,?,?,?,?,?,?) "
+                        "ON CONFLICT(id) DO UPDATE SET name=excluded.name, data=excluded.data, seen=excluded.seen"
+                        + (", pinned=excluded.pinned" if custom else ""),
+                        (t["id"], t["kind"], t["name"], data, now, now, int(bool(t.get("pinned")))))
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def set_ticker(self, tid: str, **fields) -> None:
+        cols = {k: int(v) for k, v in fields.items() if k in ("pinned", "hidden", "backfilled")}
+        if not cols:
+            return
+        with self.lock:
+            self._db.execute(f"UPDATE tickers SET {', '.join(f'{k}=?' for k in cols)} WHERE id=?", (*cols.values(), tid))
+
+    def mark_backfilled(self, ids: list[str], value: bool = True) -> None:
+        if not ids:
+            return
+        with self.lock:
+            self._db.execute(f"UPDATE tickers SET backfilled=? WHERE id IN ({','.join('?' * len(ids))})",
+                             (int(value), *ids))
+
+    def delete_ticker(self, tid: str) -> None:
+        with self.lock:
+            self._db.execute("DELETE FROM tickers WHERE id=?", (tid,))
+            self._db.execute("DELETE FROM ticks WHERE ticker=?", (tid,))
+
+    def delete_ticks(self, tid: str) -> None:
+        with self.lock:
+            self._db.execute("DELETE FROM ticks WHERE ticker=?", (tid,))
+
+    def put_ticks(self, day: str, rows: list[tuple], replace: bool = True, only: list[str] | None = None) -> None:
+        """Tageswerte eines Tages schreiben. replace: vorher alle (bzw. ``only``) Werte des Tages löschen."""
+        with self.lock:
+            self._db.execute("BEGIN")
+            try:
+                if replace and only:
+                    self._db.execute(f"DELETE FROM ticks WHERE day=? AND ticker IN ({','.join('?' * len(only))})",
+                                     (day, *only))
+                elif replace:
+                    self._db.execute("DELETE FROM ticks WHERE day=?", (day,))
+                self._db.executemany(f"INSERT OR {'REPLACE' if replace else 'IGNORE'} INTO ticks VALUES (?,?,?,?,?,?,?,?,?)",
+                                     rows)
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def has_ticks_day(self, day: str) -> bool:
+        with self.lock:
+            return bool(self._db.execute("SELECT 1 FROM ticks WHERE day=? LIMIT 1", (day,)).fetchone())
+
+    def tick_keys(self, ids: list[str]) -> set[tuple[str, str]]:
+        if not ids:
+            return set()
+        with self.lock:
+            return {(r[0], r[1]) for r in self._db.execute(
+                f"SELECT ticker, day FROM ticks WHERE ticker IN ({','.join('?' * len(ids))})", ids)}
+
+    def ticks_all(self, ids: list[str] | None = None) -> dict[str, list[dict]]:
+        cols = ("ticker", "day", "n_new", "ask_med", "ask_p25", "ask_p75", "n_sold", "sold_med", "hours_med")
+        with self.lock:
+            if ids is None:
+                rows = self._db.execute("SELECT * FROM ticks ORDER BY ticker, day").fetchall()
+            elif not ids:
+                rows = []
+            else:
+                rows = self._db.execute(f"SELECT * FROM ticks WHERE ticker IN ({','.join('?' * len(ids))}) "
+                                        "ORDER BY ticker, day", ids).fetchall()
+        out: dict[str, list[dict]] = {}
+        for r in rows:
+            out.setdefault(r[0], []).append(dict(zip(cols, r)))
+        return out

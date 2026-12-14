@@ -407,3 +407,111 @@ class OfferTest(unittest.TestCase):
         cols, rows = store.export_rows("history", offer=10)
         self.assertTrue(all(r[cols.index("geschaetzt_bezahlt")] == 90.0 for r in rows if r[cols.index("status")] == "verkauft"))
         self.assertEqual(len(rows), 6)
+
+
+SPLIT_CATS = CATS + [
+    {"id": 3025, "title": "Konsolen", "path": "Elektronik › Videospiele & Konsolen › Konsolen", "depth": 2,
+     "parent": 3002},
+    {"id": 3026, "title": "Videospiele", "path": "Elektronik › Videospiele & Konsolen › Videospiele", "depth": 2,
+     "parent": 3002},
+    {"id": 3027, "title": "Zubehör", "path": "Elektronik › Videospiele & Konsolen › Zubehör", "depth": 2,
+     "parent": 3002},
+    {"id": 4000, "title": "Sport", "path": "Sport", "depth": 0, "parent": None},
+    {"id": 4001, "title": "Fahrradfahren", "path": "Sport › Fahrradfahren", "depth": 1, "parent": 4000},
+]
+
+
+class FakeSearchClient(FakeClient):
+    """Wie FakeClient, merkt sich aber jede Abfrage (für gezielte Abfragen)."""
+
+    def __init__(self):
+        super().__init__()
+        self.queries = []
+
+    def fetch_page(self, q, page):
+        self.queries.append(q)
+        return super().fetch_page(q, page)
+
+
+class FinerScanTest(unittest.TestCase):
+    def engine(self, store=None):
+        store = store or MarketStore(":memory:")
+        fake = FakeSearchClient()
+        eng = MarketEngine(store, fake, categories=lambda d: SPLIT_CATS)
+        eng.ensure_segments()
+        return eng, fake, store
+
+    def test_sport_is_scanned(self):
+        self.assertIn("Sport › Fahrradfahren", {s.label for s in build_segments(SPLIT_CATS)})
+
+    def test_busy_product_segment_splits_and_stays_split(self):
+        eng, fake, store = self.engine()
+        seg = eng.segments["3002"]
+        seg.polls, seg.rate = 8, 12.0
+        eng.segments["1242"].polls, eng.segments["1242"].rate = 8, 12.0   # Mode: erst ab 15/Min.
+        done = eng.maybe_split()
+        self.assertEqual(done, ["Elektronik › Videospiele & Konsolen"])
+        self.assertNotIn("3002", eng.segments)
+        self.assertEqual({"3025", "3026", "3027"} <= set(eng.segments), True)
+        self.assertIn("1242", eng.segments)
+        kid = eng.segments["3025"]
+        self.assertEqual((kid.base, kid.rate), (3002, 4.0))
+        # Bewertung vergleicht weiter im alten Bereich
+        self.assertEqual(eng.base_of(3026), 3002)
+        self.assertEqual(eng.base_of(1242), 1242)
+        # bleibt nach einem Neustart aufgeteilt
+        eng.save_state()
+        eng2, _, _ = self.engine(store)
+        self.assertIn("3025", eng2.segments)
+        self.assertNotIn("3002", eng2.segments)
+
+    def test_items_in_subcategory_are_valued_with_the_parent_data(self):
+        eng, fake, store = self.engine()
+        seg = eng.segments["3002"]
+        seg.polls, seg.rate = 8, 12.0
+        fake.lists["3002"] = [L(100 + i, 200 + i % 10, "PlayStation 5 Konsole", "PlayStation") for i in range(30)]
+        eng.poll_segment(seg)
+        eng.maybe_split()
+        eng.rebuild_index()
+        fake.lists["3025"] = [L(900, 120, "PlayStation 5 Konsole Disc", "PlayStation")]
+        eng.poll_segment(eng.segments["3025"])
+        item = store.get(900)
+        self.assertEqual(item["cat"], 3025)                 # genaue Kategorie gespeichert
+        self.assertIsNotNone(item["profit"])                # aber mit den 30 Vergleichsinseraten bewertet
+        self.assertGreater(item["profit"], 30)
+
+    def test_targeted_query_for_exchange_value(self):
+        eng, fake, store = self.engine()
+        t = {"id": "p:nike|sneaker|dunk+low", "kind": "produkt", "name": "Nike Dunk Low", "brand": "Nike",
+             "brand_key": "nike", "family": "sneaker", "words": ["dunk", "low"], "cats": [1242]}
+        q = eng.query_for(eng.ticker_segment(t))
+        self.assertEqual((q.text, q.extra_params["catalog[]"]), ("Nike dunk low", ["1242"]))
+        # Marken-ID aus einer Nachprüfung gelernt: dann per Markenfilter statt Suchwort
+        store.upsert([{"id": 7, "title": "Nike Dunk Low", "brand": "Nike", "brand_key": "nike", "seg": "1242",
+                       "cat": 1242, "size": "42", "cond": "Gut", "price": 50.0, "fee": 3.2, "image": "", "favs": 0,
+                       "business": 0}], time.time())
+        store.schedule_check([7], time.time() - 1)
+        fake.items[7] = ItemDetails(brand_id="53")
+        eng.check_some()
+        self.assertEqual(eng.brand_ids.get("nike"), "53")
+        s = eng.ticker_segment(t)
+        q = eng.query_for(s)
+        self.assertEqual((q.text, q.extra_params["brand_ids[]"]), ("dunk low", ["53"]))
+        self.assertEqual(s.id, "t:p:nike|sneaker|dunk+low")
+        # Abfragen landen mit der Kategorie des Werts in der Datenbank
+        fake.lists["1242"] = [L(4000 + i, 60, "Nike Dunk Low Panda") for i in range(5)]
+        eng.poll_segment(s)
+        self.assertEqual(store.get(4000)["seg"], s.id)
+        self.assertEqual(store.get(4000)["cat"], 1242)
+        self.assertEqual(len(eng.ticker_done), 1)
+
+    def test_watch_list_feeds_targeted_queries(self):
+        eng, fake, store = self.engine()
+        store.upsert_tickers([{"id": "e:abc", "kind": "eigen", "name": "Air Max 90", "brand": "Nike",
+                               "brand_key": "nike", "family": "", "words": ["air", "max90"], "cats": [1242],
+                               "pinned": 1}], time.time(), custom=True)
+        eng.refresh_watch()
+        self.assertEqual(list(eng.tq), ["t:e:abc"])
+        self.assertEqual(eng.query_for(eng.tq["t:e:abc"]).text, "Nike air max 90")
+        rows = eng.segment_table()
+        self.assertTrue(any(r["kind"] == "wert" for r in rows))

@@ -15,6 +15,10 @@ Wie er arbeitet
 * **Bewertung.** Aus diesen Daten schätzt ``valuation`` den Wiederverkaufswert jedes neuen Inserats,
   zieht Preis, Käuferschutz und Versand ab und gewichtet mit der Sicherheit der Schätzung und der
   Verkaufschance.
+* **Genauer werden.** Belebte Bereiche werden in ihre Unterkategorien aufgeteilt (z. B. „Videospiele &
+  Konsolen“ → Konsolen, Spiele, Zubehör). Die Inserate bekommen so genauere Kategorien – wichtig für die
+  Börse. Dazu fragt der Scanner die wichtigsten Börsen-Werte gezielt ab (Marke + Modell in ihrer
+  Kategorie), damit es für sie mehr Daten und mehr erkannte Verkäufe gibt.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 import math
 import random
 import threading
+from collections import defaultdict
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -32,17 +37,27 @@ from .radar import SourceClock, disappeared
 from .scraper import PER_PAGE, SearchQuery, VintedError
 from .valuation import MarketIndex, assess, brand_key, buyer_fee, paid_price
 from .analysis import normalize
+from .boerse import REFRESH_EVERY as BOERSE_EVERY, Boerse
 from .words import is_junk, is_kids
 
 # Welche Teile des Katalogs gescannt werden: bei Mode die Unterkategorien (Jacken, Sneaker …),
 # sonst die Bereiche darunter. Kinderkleidung bleibt außen vor (wenig Wiederverkaufswert).
 DEEP_ROOTS = {"Damen": ("Kleidung", "Schuhe", "Taschen", "Accessoires"),
               "Herren": ("Kleidung", "Schuhe", "Accessoires")}
-FLAT_ROOTS = ("Designerartikel", "Elektronik", "Hobby- & Sammlerartikel", "Home", "Bücher & andere Medien")
+FLAT_ROOTS = ("Designerartikel", "Elektronik", "Hobby- & Sammlerartikel", "Home", "Bücher & andere Medien", "Sport")
 EXTRA = ("Damen › Beauty › Parfums", "Herren › Körper- & Gesichtspflege", "Kinder › Spielzeug",
          "Kinder › Kinderwagen, Tragen & Autositze")
 SKIP_WORDS = ("Unterwäsche", "Nachtwäsche", "Socken", "Umstandskleidung", "Kostüme", "Kleiderhüllen",
               "Essen", "Zeitschriften", "Büromaterial")
+# Belebte Bereiche in ihre Unterkategorien aufteilen: genauere Kategorien für Börse und Marktdaten
+# (Inserate in der Liste nennen ihre Kategorie nicht – sie bekommen die des abgefragten Bereichs).
+SPLIT_ROOTS = ("Designerartikel", "Elektronik", "Hobby- & Sammlerartikel", "Home", "Bücher & andere Medien",
+               "Sport", "Kinder")
+SPLIT_RATE = 6.0             # Produkt-Bereiche ab so vielen neuen Inseraten pro Minute aufteilen
+SPLIT_RATE_FASHION = 15.0    # Mode erst ab so vielen (dort steckt das Modell meist im Titel)
+SPLIT_MIN_POLLS = 6          # erst, wenn die Rate gemessen ist
+MAX_DEPTH = 3                # nicht feiner als „Damen › Schuhe › Stiefel › Stiefeletten“
+MAX_SEGMENTS = 320           # sonst reicht das Tempo nicht mehr, um jeden Bereich regelmäßig zu besuchen
 
 DEFAULT_CONFIG = {
     "enabled": True,
@@ -60,6 +75,8 @@ DEFAULT_CONFIG = {
     "backup_hours": 6,       # alle so viele Stunden sichern (0 = aus)
     "backup_keep": 14,       # so viele Sicherungen aufheben
     "offer_discount": "auto",  # Preisvorschläge von Verkaufspreisen abziehen: "auto" (laut Studie), Prozent, 0 = aus
+    "ticker_share": 0.12,    # Anteil für gezielte Abfragen der wichtigsten Börsen-Werte
+    "watch_auto": 25,        # so viele Börsen-Produkte (die umsatzstärksten) gezielt abfragen, dazu deine Merkliste
 }
 
 REFRESH = 120.0              # Vinted liefert pro Abfrage nur etwa alle 2 Min. Neues
@@ -70,11 +87,14 @@ DEEP_SHIFT = 150             # so viele neue Inserate dürfen zwischen zwei tief
 
 
 class Segment:
-    def __init__(self, cat: dict):
+    def __init__(self, cat: dict, base: int | None = None):
         self.id = str(cat["id"])
         self.cat = int(cat["id"])
+        self.base = int(base or cat["id"])     # Bereich, unter dem die Bewertung vergleicht
         self.label = cat["path"]
+        self.depth = int(cat.get("depth") if cat.get("depth") is not None else len(cat["path"].split(" › ")) - 1)
         self.root = " › ".join(cat["path"].split(" › ")[:2])
+        self.query: dict | None = None         # gezielte Abfrage (Börsen-Wert) statt einer Kategorie
         self.polls = 0
         self.items = 0             # neue Inserate insgesamt
         self.rate = 15.0           # geschätzte neue Inserate pro Minute
@@ -111,6 +131,11 @@ class Segment:
             if hasattr(self, k):
                 setattr(self, k, v)
 
+    def max_idle(self) -> float:
+        """Spätestens nach dieser Zeit wieder abfragen, damit die Marktdaten nicht veralten: stündlich,
+        ruhige Bereiche erst, wenn sich etwa 45 neue Inserate angesammelt haben (höchstens 6 Std.)."""
+        return max(MAX_IDLE, min(6 * 3600.0, 45 / max(self.rate, 0.01) * 60))
+
     def expected_gain(self, now: float, total_polls: int) -> float:
         """Erwarteter Nutzen, diesen Bereich jetzt abzufragen."""
         dt = now - self.last_poll if self.last_poll else 3600.0
@@ -118,11 +143,30 @@ class Segment:
             return -1.0                                   # Vinted hat noch nichts Neues
         new = min(PER_PAGE, self.rate * dt / 60)
         bonus = 1.2 * math.sqrt(math.log(total_polls + 2) / (self.polls + 1))   # erst einmal ausprobieren
-        stale = 5.0 if dt > MAX_IDLE else 0.0             # Marktdaten nicht veralten lassen
+        stale = 5.0 if dt > self.max_idle() else 0.0      # Marktdaten nicht veralten lassen
         return new * self.vpi + bonus + stale
 
 
-def build_segments(cats: list[dict]) -> list[Segment]:
+def children_map(cats: list[dict]) -> dict[int, list[dict]]:
+    kids: dict[int, list[dict]] = defaultdict(list)
+    for c in cats:
+        if c.get("parent") is not None:
+            kids[int(c["parent"])].append(c)
+    return kids
+
+
+def sub_segments(seg: Segment, kids: dict[int, list[dict]]) -> list[Segment]:
+    """Die Unterkategorien eines Bereichs als eigene Bereiche (Bewertung weiter unter dem alten)."""
+    return [Segment(c, base=seg.base) for c in kids.get(seg.cat, ())
+            if not any(w in c["path"] for w in SKIP_WORDS)]
+
+
+def split_rate(seg: Segment) -> float:
+    return SPLIT_RATE if seg.label.split(" › ")[0] in SPLIT_ROOTS else SPLIT_RATE_FASHION
+
+
+def build_segments(cats: list[dict], splits=()) -> list[Segment]:
+    """Die Scan-Bereiche. ``splits``: IDs von Bereichen, die in ihre Unterkategorien aufgeteilt sind."""
     by_path = {c["path"]: c for c in cats}
     out: list[Segment] = []
     for c in cats:
@@ -142,7 +186,20 @@ def build_segments(cats: list[dict]) -> list[Segment]:
         if s.id not in seen:
             seen.add(s.id)
             uniq.append(s)
-    return uniq
+    if not splits:
+        return uniq
+    splits = {str(x) for x in splits}
+    kids = children_map(cats)
+    res, queue = [], list(uniq)
+    while queue:
+        s = queue.pop(0)
+        ch = sub_segments(s, kids) if s.id in splits else []
+        if len(ch) >= 2:
+            queue.extend(c for c in ch if c.id not in seen)
+            seen.update(c.id for c in ch)
+        else:
+            res.append(s)
+    return res
 
 
 class MarketEngine:
@@ -179,6 +236,28 @@ class MarketEngine:
         self.backup_info: dict = store.get_setting("last_backup") or {}
         self.verify: list[int] = []                    # Top-Deals, die vor dem Anzeigen geprüft werden
         self.status: dict = {"phase": "startet", "last_error": None, "last_error_ts": 0}
+        # Kategorien, aufgeteilte Bereiche, gezielte Abfragen
+        self.cats: list[dict] = []
+        self.catmap: dict[int, dict] = {}
+        self.kids: dict[int, list[dict]] = {}
+        self.base_cats: set[int] = set()
+        self._base: dict[int, int] = {}
+        self.splits: set[str] = {str(x) for x in (store.get_setting("split_segments") or [])}
+        self.split_log: list[dict] = list(store.get_setting("split_log") or [])
+        self.brand_ids: dict[str, str] = dict(store.get_setting("brand_ids") or {})
+        self._brand_ids_saved = len(self.brand_ids)
+        self.tq: dict[str, Segment] = {}               # gezielte Abfragen für Börsen-Werte
+        self._saved_tq: dict = {}
+        self.ticker_done: list[float] = []
+        self.last_watch = 0.0
+        self.last_split = 0.0
+        self.last_boerse = 0.0
+        self.boerse = Boerse(store, cats=self.categories,
+                             offer=lambda: self.config.get("offer_discount", "auto"),
+                             ratio=lambda: self.index.ratio_all if self.index.built else 0.85,
+                             host=lambda: "www." + _host(self.config["domain"]),
+                             ship=lambda: self.config["ship_in"],
+                             floor=lambda: self.config.get("min_price") or 0)
 
     # ---------- Einstellungen ----------
     def update_config(self, changes: dict) -> dict:
@@ -210,6 +289,10 @@ class MarketEngine:
                 v = [str(x) for x in (v or [])]
             elif k == "offer_discount":
                 v = "auto" if str(v).strip().lower() in ("auto", "", "none") else max(0, min(40, int(float(v))))
+            elif k == "ticker_share":
+                v = max(0.0, min(0.4, float(v)))
+            elif k == "watch_auto":
+                v = max(0, min(100, int(v or 0)))
             cfg[k] = v
         self.config = cfg
         self.store.set_setting("config", cfg)
@@ -217,6 +300,9 @@ class MarketEngine:
             self.budget_now = float(cfg["scan_rate"])
         if "offer_discount" in changes:
             self.last_index = 0.0          # Bewertung mit dem neuen Abschlag gleich neu aufbauen
+            self.last_boerse = 0.0
+        if "watch_auto" in changes:
+            self.last_watch = 0.0
         self._wake.set()
         return cfg
 
@@ -259,24 +345,171 @@ class MarketEngine:
             return
         cats = self._categories(self.config["domain"]) if self._categories else self.client.fetch_categories(
             self.config["domain"])
-        segs = build_segments(cats)
+        self.cats = cats
+        self.catmap = {int(c["id"]): c for c in cats}
+        self.kids = children_map(cats)
+        self.base_cats = {s.cat for s in build_segments(cats)}
+        self._base = {}
+        segs = build_segments(cats, self.splits)
         saved = self.store.get_setting("segments") or {}
         for s in segs:
             if s.id in saved:
                 s.load(saved[s.id])
+        self._saved_tq = {k: v for k, v in saved.items() if k.startswith("t:")}
         self.segments = {s.id: s for s in segs}
-        roots = {s.cat: s.root for s in segs}
+        roots = {s.base: s.root for s in segs}
         self.index.cat_root = roots
+
+    def categories(self) -> list[dict]:
+        """Die Kategorienliste (auch wenn der Scanner pausiert und noch keine Bereiche gebaut hat)."""
+        if not self.cats:
+            try:
+                self.cats = self._categories(self.config["domain"]) if self._categories else []
+            except Exception as e:           # z. B. offline: später erneut
+                self._err(e)
+        return self.cats
 
     def save_state(self) -> None:
         if self.segments:
-            self.store.set_setting("segments", {k: s.state() for k, s in self.segments.items()})
+            st = {k: s.state() for k, s in self.segments.items()}
+            st.update(self._saved_tq)
+            st.update({k: s.state() for k, s in self.tq.items()})
+            self.store.set_setting("segments", st)
+        if len(self.brand_ids) != self._brand_ids_saved:
+            self.store.set_setting("brand_ids", self.brand_ids)
+            self._brand_ids_saved = len(self.brand_ids)
         self.last_save = time.time()
+
+    def base_of(self, cat) -> int:
+        """Kategorie → Bereich, unter dem die Bewertung vergleicht. Aufgeteilte Bereiche bleiben für die
+        Bewertung zusammen: so viele Vergleichsinserate wie vorher, auch mit älteren Daten."""
+        try:
+            cat = int(cat or 0)
+        except (TypeError, ValueError):
+            return 0
+        b = self._base.get(cat)
+        if b is None:
+            b, c, hops = cat, self.catmap.get(cat), 0
+            while c is not None and hops < 8:
+                if int(c["id"]) in self.base_cats:
+                    b = int(c["id"])
+                    break
+                p = c.get("parent")
+                c = self.catmap.get(int(p)) if p is not None else None
+                hops += 1
+            self._base[cat] = b
+        return b
+
+    def cat_path(self, cat) -> str:
+        try:
+            return (self.catmap.get(int(cat or 0)) or {}).get("path", "")
+        except (TypeError, ValueError):
+            return ""
 
     def query_for(self, seg: Segment) -> SearchQuery:
         cfg = self.config
+        if seg.query:
+            q = seg.query
+            extra: dict[str, list[str]] = {}
+            if q.get("catalog"):
+                extra["catalog[]"] = [str(c) for c in q["catalog"]]
+            if q.get("brand"):
+                extra["brand_ids[]"] = [str(q["brand"])]
+            lo = max(float(cfg["min_price"] or 0), float(q.get("price_min") or 0)) or None
+            hi = q.get("price_max") or cfg["max_price"] or None
+            return SearchQuery(text=q.get("text") or "", domain=cfg["domain"], price_from=lo, price_to=hi,
+                               extra_params=extra)
         return SearchQuery(domain=cfg["domain"], price_from=cfg["min_price"] or None,
                            price_to=cfg["max_price"] or None, extra_params={"catalog[]": [seg.id]})
+
+    # ---------- Feiner werden ----------
+    def maybe_split(self, now: float | None = None) -> list[str]:
+        """Belebte Bereiche in ihre Unterkategorien aufteilen (höchstens 4 auf einmal)."""
+        now = now or time.time()
+        skip = set(self.config.get("skip_segments") or [])
+        cands = []
+        for s in self.segments.values():
+            if s.polls < SPLIT_MIN_POLLS or s.id in skip or s.depth >= MAX_DEPTH or s.rate < split_rate(s):
+                continue
+            kids = sub_segments(s, self.kids)
+            if len(kids) >= 2:
+                cands.append((s.rate / split_rate(s), s, kids))
+        done = []
+        segs = dict(self.segments)
+        for _, s, kids in sorted(cands, key=lambda x: -x[0]):
+            if len(segs) - 1 + len(kids) > MAX_SEGMENTS or len(done) >= 4:
+                break
+            for k in kids:
+                if k.id in segs:
+                    continue
+                k.rate = max(0.3, s.rate / len(kids))
+                k.vpi = s.vpi
+                segs[k.id] = k
+            del segs[s.id]
+            self.splits.add(s.id)
+            done.append(s.label)
+            self.split_log.append({"ts": now, "label": s.label, "rate": round(s.rate, 1), "into": len(kids)})
+        if done:
+            self.segments = segs             # neues Dict: andere Threads lesen ungestört weiter
+            self.split_log = self.split_log[-50:]
+            self.store.set_setting("split_segments", sorted(self.splits))
+            self.store.set_setting("split_log", self.split_log)
+            self.save_state()
+        return done
+
+    # ---------- Gezielte Abfragen (Börse) ----------
+    def ticker_segment(self, t: dict) -> Segment | None:
+        """Abfrage für einen Börsen-Wert: Modellwörter in seinen Kategorien, Marke per Filter (falls die
+        Marken-ID bekannt ist, sonst als Suchwort)."""
+        cats: list[int] = []
+        for c in t.get("cats") or []:
+            try:
+                c = int(c)
+            except (TypeError, ValueError):
+                continue
+            if c in self.catmap and c not in cats:
+                cats.append(c)
+        cats = cats[:3]
+        text = self.boerse.query_text(t)
+        bid = self.brand_ids.get(t.get("brand_key") or "")
+        if t.get("brand") and not bid:
+            text = f"{t['brand']} {text}".strip()
+        if not text and not (cats and bid):
+            return None                      # wäre eine ganze Kategorie: macht der normale Scan schon
+        cat = self.catmap.get(cats[0]) if cats else {"id": 0, "path": "Börse", "depth": 0}
+        s = Segment(cat, base=self.base_of(cat["id"]))
+        s.id = "t:" + t["id"]
+        s.label = t.get("name") or t["id"]
+        s.rate = 2.0
+        s.query = {"text": text, "catalog": cats, "brand": bid, "ticker": t["id"],
+                   "price_min": t.get("price_min"), "price_max": t.get("price_max")}
+        return s
+
+    def refresh_watch(self) -> None:
+        try:
+            wl = self.boerse.watch_list(auto=int(self.config.get("watch_auto", 25)))
+        except Exception as e:
+            self._err(e)
+            return
+        new: dict[str, Segment] = {}
+        for t in wl:
+            s = self.ticker_segment(t)
+            if s is None:
+                continue
+            old = self.tq.get(s.id)
+            if old is not None:
+                old.query, old.label, old.cat, old.base, old.root = s.query, s.label, s.cat, s.base, s.root
+                new[s.id] = old
+            else:
+                if s.id in self._saved_tq:
+                    s.load(self._saved_tq[s.id])
+                new[s.id] = s
+        self.tq = new
+
+    def _boerse_refresh(self) -> None:
+        self.boerse.refresh()
+        self.boerse.overview()               # gleich vorrechnen: Oberfläche und Merkliste sind dann schnell
+        self.last_watch = 0.0
 
     # ---------- Tempo ----------
     def rate_per_min(self, now: float) -> float:
@@ -357,7 +590,17 @@ class MarketEngine:
                 seg = max(due, key=lambda x: x[0])[1]
                 if self._submit("deep:" + seg.id, self.deep_sweep, seg):
                     rate += DEEP_PAGES
-        # 3. Bereiche nach erwartetem Nutzen
+        # 3. Gezielte Abfragen der wichtigsten Börsen-Werte (mehr Daten und Verkäufe je Produkt)
+        if now - self.last_watch > 600 and self.boerse.status.get("refreshed"):
+            self.last_watch = now
+            self.refresh_watch()
+        recent_t = sum(1 for t in self.ticker_done if now - t < 60)
+        if self.tq and recent_t < budget * cfg.get("ticker_share", 0.12) and rate < budget:
+            tot = sum(q.polls for q in self.tq.values())
+            gain, q = max(((q.expected_gain(now, tot), q) for q in self.tq.values()), key=lambda x: x[0])
+            if gain >= 0 and self._submit("seg:" + q.id, self.poll_segment, q):
+                rate += 1
+        # 4. Bereiche nach erwartetem Nutzen
         total = sum(s.polls for s in self.segments.values())
         cands = sorted(((s.expected_gain(now, total), s) for s in self.segments.values() if s.id not in skip),
                        key=lambda x: -x[0])
@@ -366,7 +609,13 @@ class MarketEngine:
                 break
             if self._submit("seg:" + seg.id, self.poll_segment, seg):
                 rate += 1 + (1 if seg.saturated >= 2 else 0)
-        # 4. Pflege
+        # 5. Pflege
+        if now - self.last_split > 300:
+            self.last_split = now
+            self.maybe_split(now)
+        if now - self.last_boerse > BOERSE_EVERY:
+            if self._submit("boerse", self._boerse_refresh):
+                self.last_boerse = now
         if now - self.last_rescore > 300 and self.index.built:
             self.last_rescore = now
             self._submit("rescore", self.rescore)
@@ -426,7 +675,7 @@ class MarketEngine:
             if d["id"] not in new_ids:
                 continue
             if self.index.built:
-                a = assess(d, idx, self.config["ship_in"])
+                a = assess({**d, "cat": self.base_of(d["cat"])}, idx, self.config["ship_in"])
                 if a["score"] is not None:
                     scores.append((a["value"], a["profit"], a["score"], _json(a["basis"]), now, d["id"]))
                     gained += max(0.0, a["score"])
@@ -451,6 +700,9 @@ class MarketEngine:
         seg.last_poll = now
         self.inserts.append((now, n))
         self.inserts = [(t, k) for t, k in self.inserts if now - t < 3600]
+        if seg.query:
+            self.ticker_done.append(now)
+            self.ticker_done = [t for t in self.ticker_done if now - t < 300]
         return n
 
     def deep_sweep(self, seg: Segment) -> int:
@@ -524,6 +776,9 @@ class MarketEngine:
                       else "deal" if (item["profit"] or 0) >= 10 else "stichprobe")
         url = f"https://www.{_host(self.config['domain'])}/items/{item['id']}"
         d = self.client.fetch_item(url)
+        if d is not None and getattr(d, "brand_id", "") and item.get("brand_key") \
+                and item["brand_key"] not in self.brand_ids:
+            self.brand_ids[item["brand_key"]] = str(d.brand_id)     # für gezielte Abfragen per Markenfilter
         fast = item["status"] == "weg" and item.get("gone_at") and item["gone_at"] - item["first_seen"] < 6 * 3600
         self.store.record_check(item, d, time.time(), fast=bool(fast), reason=reason)
         self.checks_done.append(time.time())
@@ -535,10 +790,14 @@ class MarketEngine:
         idx = MarketIndex(dict(self.index.cat_root))
         sales = self.store.sales_since(now - 90 * 86400)
         offer = self.config.get("offer_discount", "auto")
+        base = self.base_of
         for s in sales:
             # gespeichert ist der zuletzt angezeigte Preis; bezahlt wird oft weniger (Preisvorschläge)
             s["price"] = paid_price(s["price"], offer)
-        idx.build(self.store.asks(now - 14 * 86400), sales, self.store.checks_since(now - 90 * 86400), now)
+            s["cat"] = base(s["cat"])
+        asks = [(r[0], r[1], base(r[2])) + tuple(r)[3:] for r in self.store.asks(now - 14 * 86400)]
+        checks = [(r[0], base(r[1])) + tuple(r)[2:] for r in self.store.checks_since(now - 90 * 86400)]
+        idx.build(asks, sales, checks, now)
         with self._index_lock:
             self.index = idx
         self.last_rescore = 0.0           # gleich alles neu bewerten
@@ -549,7 +808,7 @@ class MarketEngine:
         rows = self.store.to_rescore(now - 48 * 3600, idx.built, limit=4000)
         scores = []
         for r in rows:
-            a = assess(r, idx, self.config["ship_in"])
+            a = assess({**r, "cat": self.base_of(r["cat"])}, idx, self.config["ship_in"])
             scores.append((a["value"], a["profit"], a["score"], _json(a["basis"]), now, r["id"]))
         self.store.set_scores(scores)
 
@@ -589,11 +848,13 @@ class MarketEngine:
                                                  "auffällig billig")):
                 continue
             seg = self.segments.get(r["seg"])
-            if roots and (not seg or seg.root not in roots):
+            path = self.cat_path(r["cat"])
+            root = seg.root if seg else " › ".join(path.split(" › ")[:2])
+            if roots and root not in roots:
                 continue
             d = {**r, "basis": basis, "buy": round(buy, 2), "roi": round(roi, 3),
                  "url": f"https://www.{_host(cfg['domain'])}/items/{r['id']}",
-                 "age_min": round((now - r["first_seen"]) / 60, 1), "segment": seg.label if seg else ""}
+                 "age_min": round((now - r["first_seen"]) / 60, 1), "segment": seg.label if seg else path}
             if cfg["hide_kids"] and is_kids(d):
                 continue
             if is_junk(d):
@@ -618,7 +879,8 @@ class MarketEngine:
         return {"phase": self.status.get("phase"), "rate": self.status.get("rate", 0),
                 "budget": round(self.budget_now), "budget_cfg": self.config["scan_rate"],
                 "paused_for": max(0, round(self.pause_until - now)), "running": self.running(),
-                "segments": len(self.segments), "checks_min": sum(1 for t in self.checks_done if now - t < 60),
+                "segments": len(self.segments), "targeted": len(self.tq),
+                "checks_min": sum(1 for t in self.checks_done if now - t < 60),
                 "new_hour": self.store.query("SELECT COUNT(*) FROM items WHERE first_seen >= ?", now - 3600)[0][0],
                 "last_error": err,
                 "login": self.client.login_active(), "db_mb": self.store.size_mb(), **c}
@@ -627,11 +889,12 @@ class MarketEngine:
         now = time.time()
         skip = set(self.config.get("skip_segments") or [])
         out = []
-        for s in self.segments.values():
+        for s in list(self.segments.values()) + list(self.tq.values()):
             out.append({"id": s.id, "label": s.label, "root": s.root, "polls": s.polls, "items": s.items,
                         "rate": round(s.rate, 1), "vpi": round(s.vpi, 3), "best": round(s.best, 2),
                         "last": s.last_poll or None, "ago": round(now - s.last_poll) if s.last_poll else None,
-                        "skipped": s.id in skip})
+                        "skipped": s.id in skip, "kind": "wert" if s.query else "bereich",
+                        "sub": s.base != s.cat and not s.query, "query": (s.query or {}).get("text")})
         out.sort(key=lambda x: -x["vpi"])
         return out
 
