@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
+import signal
 import threading
 import time
 import urllib.parse
@@ -54,7 +57,8 @@ class App:
         now = time.time()
         if self._insights and now - self._insights[0] < 60:
             return self._insights[1]
-        data = overview(self.mstore, self.market.segments, now)
+        from .market import _host
+        data = overview(self.mstore, self.market.segments, now, host="www." + _host(self.market.config["domain"]))
         data["accuracy"] = self.market.index.accuracy
         data["ratio"] = round(self.market.index.ratio_all, 2)
         self._insights = (now, data)
@@ -181,7 +185,29 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/v3/segments":
             self._run(lambda: {"segments": mk.segment_table()})
         elif u.path == "/api/v3/config":
-            self._json(200, {**mk.config, "mode": self.app.mode})
+            self._json(200, {**mk.config, "mode": self.app.mode, "backup_dir_effective": mk.backup_dir(),
+                             "last_backup": mk.backup_info})
+        elif u.path == "/api/v3/export":
+            what = g("what", "sales")
+            if what not in ("sales", "history"):
+                self._json(400, {"error": "unbekannter Export"})
+                return
+            cols, rows = self.app.mstore.export_rows(what)
+            from .market import _host
+            host = "www." + _host(mk.config["domain"])
+            buf = io.StringIO()
+            w = csv.writer(buf, delimiter=";")
+            w.writerow(cols + ["link"])
+            for r in rows:
+                w.writerow(list(r) + [f"https://{host}/items/{r[0]}"])
+            data = ("\ufeff" + buf.getvalue()).encode("utf-8")      # BOM: Excel erkennt Umlaute
+            name = f"vinted-{'verkaeufe' if what == 'sales' else 'verlauf'}-{time.strftime('%Y-%m-%d')}.csv"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif u.path in ("/klassisch", "/index.html"):
             self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         elif u.path == "/api/v2/feed":
@@ -230,6 +256,9 @@ class Handler(BaseHTTPRequestHandler):
         mk = self.app.market
         if u.path == "/api/v3/config":
             self._run(lambda: mk.update_config(self._body()))
+            return
+        if u.path == "/api/v3/backup":
+            self._run(lambda: mk.backup(full=bool(self._body().get("full"))))
             return
         if u.path == "/api/v3/mode":
             self._run(lambda: self.app.set_mode(str(self._body().get("mode"))))
@@ -332,8 +361,17 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
     url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}/"
     print(f"Vinted Snipe läuft auf {url}  (Beenden mit Strg+C)")
     print(f"Daten: {Handler.app.store.path}")
+    print(f"Sicherungen: {Handler.app.market.backup_dir()}")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    def _quit(*_):                      # Terminal geschlossen o. Ä.: sauber beenden (inkl. Sicherung)
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), _quit)
+            except (ValueError, OSError):
+                pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -341,4 +379,10 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
     finally:
         Handler.app.engine.stop()
         Handler.app.market.stop()
+        try:                               # beim Beenden noch einmal sichern
+            info = Handler.app.market.backup()
+            if info:
+                print(f"Gesichert: {info['path']}")
+        except Exception as e:             # Sicherung darf das Beenden nicht verhindern
+            print(f"Sicherung fehlgeschlagen: {e}")
         httpd.server_close()

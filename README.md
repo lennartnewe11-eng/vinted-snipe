@@ -49,7 +49,8 @@ Produkt, Zubehör, Fake, Tippfehler). Doppelt eingestellte Inserate erscheinen n
 auf Vinted nachgeprüft (✓ geprüft). Filter: Zeitraum, Gewinn ab, Kaufpreis bis, Rendite ab,
 Sicherheit, Bereich.
 
-**Markt.** Was die gesammelten Daten zeigen: neue Inserate und erkannte Verkäufe pro Stunde,
+**Markt.** Was die gesammelten Daten zeigen: die zuletzt erkannten Verkäufe mit Link zum Inserat,
+wie gut Verkäufe erfasst werden, neue Inserate und erkannte Verkäufe pro Stunde,
 **Treffsicherheit der Schätzung** (jeder erkannte Verkauf wird geschätzt, ohne ihn selbst zu kennen,
 und mit dem echten Preis verglichen), Marken mit den meisten Verkäufen (Verkaufspreis, Angebotspreis, wie viel davon tatsächlich
 bezahlt wird, wie viele am ersten Tag weggehen, Verkaufsquote), Bereiche und was aus den besten
@@ -75,10 +76,23 @@ Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
 ### Wie er den Markt lernt
 
 * Jedes gesehene Inserat wird gespeichert (Marke, Kategorie, Zustand, Größe, Preis).
-* **Verkäufe erkennen:** Verschwindet ein Inserat kurz nach dem Einstellen aus der Liste, wird seine
-  Seite geprüft: verkauft (mit Preis) oder gelöscht. Deals werden nach 45 Minuten nachgeprüft, die
-  übrigen in einer Stichprobe nach 6 Std., 1, 3 und 7 Tagen. Daraus kommen Verkaufspreise,
-  Verkaufsdauer und Verkaufsquoten.
+* **Verkäufe erkennen:** Verschwindet ein Inserat aus der „Neueste“-Liste, obwohl es noch darin
+  stehen müsste, wird seine Seite geprüft: verkauft (mit Preis), gelöscht, reserviert oder „Kauf
+  läuft“ (nicht mehr kaufbar, aber noch nicht als verkauft markiert – wird nach 3 Std. erneut
+  geprüft). Wieder aufgetauchte Inserate gelten als noch zu haben.
+* **Tiefe Abrufe:** Seite 1 zeigt nur die neuesten ~96 Inserate eines Bereichs, in belebten Bereichen
+  nur wenige Minuten lang. Deshalb ruft der Scanner regelmäßig die Seiten 1–3 ab (rund 290 Inserate)
+  und vergleicht sie mit dem letzten tiefen Abruf. So fallen auch Verkäufe auf, die erst nach
+  Stunden passieren. Dafür gehen standardmäßig 15 % des Tempos drauf, für Nachprüfungen 30 %.
+* **Zufallsstichprobe:** Zusätzlich wird eine Stichprobe nach 6 Std., 1, 3 und 7 Tagen nachgeprüft,
+  Deals nach 45 Minuten. Nur die Stichprobe zählt für Verkaufsquoten – verschwundene Inserate und
+  Deals verkaufen sich überdurchschnittlich oft und würden die Quote verfälschen. Jede Prüfung wird
+  mit ihrem Anlass gespeichert.
+* **Wie gut das klappt**, zeigt der Markt-Tab unter „Wie gut Verkäufe erfasst werden“: wie lange ein
+  Inserat im Blick bleibt, wie viele Verschwundene tatsächlich verkauft waren, wie viele noch nicht
+  geprüft sind, und eine Schätzung der Verkäufe inklusive der noch nicht geprüften. Alle Verkäufe
+  zu sehen ist unmöglich: Vinted zeigt pro Abfrage höchstens 960 Inserate, Inseratsseiten kosten je
+  eine Anfrage, und das Tempo ist begrenzt.
 * **Angebot vs. Verkauf:** Solange es wenige Verkäufe gibt, schätzt das Tool aus Angebotspreisen und
   rechnet sie mit dem gelernten Verhältnis Verkaufspreis : Angebotspreis herunter (anfangs 85 %).
   Gelernt wird das Verhältnis, indem jeder Verkauf mit den Angebotspreisen ähnlicher Inserate
@@ -87,7 +101,21 @@ Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
   Inserate pro Minute, also gut 700.000 am Tag. Bilder werden 12 Stunden lang gespeichert, danach
   nur noch bei möglichen Deals; die Begründung nur bei möglichen Deals. Gemessen: knapp 400 Byte pro Inserat, also etwa 300 MB pro Tag und knapp 1 GB bei
   3 Tagen. Wer weniger Platz hat, stellt unter Einstellungen 1–2 Tage ein. Verkäufe,
-  Prüfergebnisse und Tageszahlen bleiben dauerhaft (wenige MB).
+  Prüfergebnisse, Tageszahlen und alle Inserate mit bekanntem Ausgang (verkauft, verschwunden,
+  gelöscht, nachgeprüft – Tabelle „history“) bleiben dauerhaft.
+
+### Daten sichern und exportieren
+
+* **Automatische Sicherung** alle 6 Stunden, beim Start und beim Beenden (Strg + C oder Terminal
+  schließen) in den Ordner `backups` neben der Datenbank (`~/.vinted-snipe/backups`). Gesichert
+  werden die dauerhaften Daten – Verkäufe, Prüfergebnisse, Verlauf, Tageszahlen, Einstellungen –
+  als eigene kleine SQLite-Datei (`vinted-markt-JJJJ-MM-TT_HH-MM.db`). Die letzten 14 bleiben.
+* Unter **Einstellungen → Sicherung** lassen sich Ordner (z. B. in iCloud Drive oder Dropbox),
+  Abstand und Anzahl ändern. „Komplett sichern“ kopiert zusätzlich alle gespeicherten Inserate
+  (groß, mehrere hundert MB).
+* **Export als CSV** (Markt-Tab oder Einstellungen): alle Verkäufe und der Verlauf, jede Zeile mit
+  Link zum Inserat auf Vinted. Öffnet sich in Excel und Numbers.
+* Die Daten liegen nicht im Programmordner. Beim Update (ZIP ersetzen) bleiben sie erhalten.
 
 **Wichtig:** Die Schätzungen sind am Anfang grob. Lass den Scanner möglichst lange laufen – nach
 ein paar Tagen gibt es Verkaufsquoten, nach ein bis zwei Wochen genug Verkäufe für viele Marken.

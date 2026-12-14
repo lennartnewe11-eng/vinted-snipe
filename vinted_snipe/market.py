@@ -25,6 +25,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from .mstore import MarketStore
 from .radar import SourceClock, disappeared
@@ -50,15 +51,21 @@ DEFAULT_CONFIG = {
     "max_price": None,       # dein Budget pro Kauf (optional) – wird schon bei Vinted gefiltert
     "ship_in": 4.5,          # Versandkosten, die du als Käufer zahlst
     "scan_rate": 30,         # Anfragen pro Minute
-    "check_share": 0.25,     # Anteil der Anfragen für Nachprüfungen (Verkäufe erkennen)
+    "check_share": 0.3,      # Anteil der Anfragen für Nachprüfungen (Verkäufe erkennen)
+    "deep_share": 0.15,      # Anteil für tiefe Abrufe (Seiten 1–3), um Verschwinden länger zu beobachten
     "keep_days": 3,          # so lange bleiben Inserate gespeichert (Verkäufe dauerhaft)
     "hide_kids": True,
     "skip_segments": [],     # Bereiche, die du nicht scannen willst
+    "backup_dir": "",        # Ordner für Sicherungen (leer = "backups" neben der Datenbank)
+    "backup_hours": 6,       # alle so viele Stunden sichern (0 = aus)
+    "backup_keep": 14,       # so viele Sicherungen aufheben
 }
 
 REFRESH = 120.0              # Vinted liefert pro Abfrage nur etwa alle 2 Min. Neues
 MAX_IDLE = 3600.0            # jeder Bereich spätestens stündlich
 SAMPLE_AGES_H = (6, 24, 72, 168)
+DEEP_PAGES = 3               # tiefer Abruf: so viele Seiten (je 96 Inserate)
+DEEP_SHIFT = 150             # so viele neue Inserate dürfen zwischen zwei tiefen Abrufen dazukommen
 
 
 class Segment:
@@ -75,11 +82,28 @@ class Segment:
         self.best = 0.0            # bester Gewinn (€) in diesem Bereich
         self.last_poll = 0.0
         self.saturated = 0         # wie oft Seite 1 nur Neues enthielt (mehr Seiten lohnen)
+        self.deep_at = 0.0         # letzter tiefer Abruf (Seiten 1–3)
         self.clock = SourceClock()
 
     def state(self) -> dict:
         return {k: getattr(self, k) for k in ("polls", "items", "rate", "vpi", "value", "best", "last_poll",
-                                              "saturated")}
+                                              "saturated", "deep_at")}
+
+    def deep_interval(self) -> float:
+        """Sekunden bis zum nächsten tiefen Abruf: bevor DEEP_SHIFT neue Inserate die alten aus dem
+        beobachteten Fenster schieben – mindestens 15 Min., höchstens 6 Std."""
+        return max(360.0, min(6 * 3600.0, DEEP_SHIFT / max(self.rate, 0.05) * 60))
+
+    def deep_priority(self, now: float) -> float:
+        """Dringlichkeit des nächsten tiefen Abrufs: am wichtigsten, solange das beobachtete Fenster
+        noch reicht (sonst fängt der Vergleich nur neu an)."""
+        gap, every = now - self.deep_at, self.deep_interval()
+        if not self.deep_at:
+            return 1.0
+        if gap < every:
+            return -1.0
+        window = (DEEP_PAGES * PER_PAGE - 20) / max(self.rate, 0.05) * 60
+        return 2.0 + gap / every if gap <= window else 1.0
 
     def load(self, st: dict) -> None:
         for k, v in st.items():
@@ -149,6 +173,9 @@ class MarketEngine:
         self.last_save = 0.0
         self.inserts: list[tuple[float, int]] = []     # (Zeit, neue Inserate) für die Stichprobengröße
         self.checks_done: list[float] = []
+        self.deep_done: list[float] = []       # Zeitpunkte tiefer Abrufe (je Seite ein Eintrag)
+        self.last_backup = 0.0
+        self.backup_info: dict = store.get_setting("last_backup") or {}
         self.verify: list[int] = []                    # Top-Deals, die vor dem Anzeigen geprüft werden
         self.status: dict = {"phase": "startet", "last_error": None, "last_error_ts": 0}
 
@@ -166,6 +193,14 @@ class MarketEngine:
                 v = max(10, min(120, int(v or 30)))
             elif k == "check_share":
                 v = max(0.05, min(0.6, float(v)))
+            elif k == "deep_share":
+                v = max(0.0, min(0.4, float(v)))
+            elif k == "backup_dir":
+                v = str(v or "").strip()
+            elif k == "backup_hours":
+                v = max(0.0, min(168.0, float(v or 0)))
+            elif k == "backup_keep":
+                v = max(1, min(365, int(v or 14)))
             elif k == "keep_days":
                 v = max(1, min(60, int(v)))
             elif k in ("enabled", "hide_kids"):
@@ -307,9 +342,18 @@ class MarketEngine:
         backlog = bool(self.verify) or self.store.has_due(now)
         if recent_checks < budget * cfg["check_share"] and rate < budget and backlog:
             self._submit("check", self.check_some)
-        # 2. Bereiche nach erwartetem Nutzen
-        total = sum(s.polls for s in self.segments.values())
+        # 2. Tiefe Abrufe: Inserate länger beobachten, damit auch spätere Verkäufe auffallen
+        recent_deep = sum(1 for t in self.deep_done if now - t < 60)
         skip = set(cfg.get("skip_segments") or [])
+        if recent_deep < budget * cfg.get("deep_share", 0.15) and rate < budget:
+            due = [(s.deep_priority(now), s) for s in self.segments.values() if s.id not in skip and s.last_poll]
+            due = [x for x in due if x[0] > 0]
+            if due:
+                seg = max(due, key=lambda x: x[0])[1]
+                if self._submit("deep:" + seg.id, self.deep_sweep, seg):
+                    rate += DEEP_PAGES
+        # 3. Bereiche nach erwartetem Nutzen
+        total = sum(s.polls for s in self.segments.values())
         cands = sorted(((s.expected_gain(now, total), s) for s in self.segments.values() if s.id not in skip),
                        key=lambda x: -x[0])
         for gain, seg in cands:
@@ -317,7 +361,7 @@ class MarketEngine:
                 break
             if self._submit("seg:" + seg.id, self.poll_segment, seg):
                 rate += 1 + (1 if seg.saturated >= 2 else 0)
-        # 3. Pflege
+        # 4. Pflege
         if now - self.last_rescore > 300 and self.index.built:
             self.last_rescore = now
             self._submit("rescore", self.rescore)
@@ -326,6 +370,11 @@ class MarketEngine:
             self._submit("prune", self.prune)
         if now - self.last_save > 60:
             self.save_state()
+        hours = float(cfg.get("backup_hours") or 0)
+        last = max(self.last_backup, float(self.backup_info.get("ts") or 0))
+        if hours > 0 and now - last > hours * 3600 and now - self.last_backup > 600:
+            if self._submit("backup", self.backup):
+                self.last_backup = now
         self.status["phase"] = "scannt Vinted" if self.inflight else "wartet auf neue Inserate"
 
     # ---------- Einen Bereich abfragen ----------
@@ -399,6 +448,49 @@ class MarketEngine:
         self.inserts = [(t, k) for t, k in self.inserts if now - t < 3600]
         return n
 
+    def deep_sweep(self, seg: Segment) -> int:
+        """Seiten 1–3 eines Bereichs abrufen und mit dem letzten tiefen Abruf vergleichen.
+
+        Seite 1 allein zeigt nur die neuesten ~96 Inserate – in belebten Bereichen nur Minuten lang.
+        Was danach verkauft wird, fiel bisher nicht auf. Der tiefe Abruf beobachtet rund 290 Inserate
+        und markiert fehlende als „weg“ (wird dann auf der Inseratsseite geprüft)."""
+        q = self.query_for(seg)
+        cur: list[int] = []
+        for page in range(1, DEEP_PAGES + 1):
+            listings, _ = self.client.fetch_page(q, page)
+            self.deep_done.append(time.time())
+            have = set(cur)
+            cur += [l.id for l in listings if l.id not in have]
+            if len(listings) < PER_PAGE - 6:
+                break
+        now = time.time()
+        self.deep_done = [t for t in self.deep_done if now - t < 300]
+        _, prev = self.store.get_snapshot("deep:" + seg.id)
+        known = self.store.known(cur)
+        self.store.touch(list(known), now)          # tiefer in der Liste: noch zu haben
+        gone = []
+        if prev:
+            gone = self.store.mark_gone(disappeared(prev, cur, margin=10), now)
+        self.store.put_snapshot("deep:" + seg.id, cur, now)
+        seg.deep_at = now
+        return len(gone)
+
+    def backup_dir(self) -> str:
+        d = self.config.get("backup_dir") or ""
+        if d:
+            return d
+        return str(Path(self.store.path).parent / "backups") if self.store.path != ":memory:" else ""
+
+    def backup(self, full: bool = False) -> dict:
+        dest = self.backup_dir()
+        if not dest:
+            return {}
+        info = self.store.backup(dest, full=full, keep=int(self.config.get("backup_keep") or 14))
+        if not full:
+            self.backup_info = info
+            self.store.set_setting("last_backup", info)
+        return info
+
     def _median_vpi(self) -> float:
         v = sorted(s.vpi for s in self.segments.values())
         return v[len(v) // 2] if v else 0.0
@@ -412,7 +504,7 @@ class MarketEngine:
     # ---------- Nachprüfen ----------
     def check_some(self) -> None:
         now = time.time()
-        item = None
+        item, reason = None, "vorab"
         while self.verify:
             cand = self.store.get(self.verify.pop(0))
             if cand and cand["status"] == "aktiv" and (not cand["checked_at"] or now - cand["checked_at"] > 900):
@@ -423,10 +515,12 @@ class MarketEngine:
             if not due:
                 return
             item = due[0]
+            reason = ("weg" if item["status"] == "weg" else "erneut" if item["status"] == "unklar" or item["checked_at"]
+                      else "deal" if (item["profit"] or 0) >= 10 else "stichprobe")
         url = f"https://www.{_host(self.config['domain'])}/items/{item['id']}"
         d = self.client.fetch_item(url)
         fast = item["status"] == "weg" and item.get("gone_at") and item["gone_at"] - item["first_seen"] < 6 * 3600
-        self.store.record_check(item, d, time.time(), fast=bool(fast))
+        self.store.record_check(item, d, time.time(), fast=bool(fast), reason=reason)
         self.checks_done.append(time.time())
         self.checks_done = [t for t in self.checks_done if now - t < 300]
 

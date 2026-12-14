@@ -15,14 +15,48 @@ def _median(v: list[float]) -> float | None:
     return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
 
-def overview(store: MarketStore, segments: dict, now: float | None = None, days: int = 30) -> dict:
+def tracking(store: MarketStore, now: float) -> dict:
+    """Wie gut werden Verkäufe erfasst? Ergebnisse der Nachprüfungen nach Anlass (7 Tage)."""
+    q = store.query
+    by: dict[str, dict] = {}
+    for reason, sold, n in q("SELECT COALESCE(reason, 'alt'), sold, COUNT(*) FROM checks WHERE ts >= ? "
+                             "GROUP BY 1, 2", now - 7 * 86400):
+        d = by.setdefault(reason, {"n": 0, "sold": 0, "removed": 0, "active": 0})
+        d["n"] += n
+        d["sold" if sold == 1 else "removed" if sold < 0 else "active"] += n
+    weg = by.get("weg", {})
+    decided = (weg.get("sold") or 0) + (weg.get("removed") or 0)
+    share = weg["sold"] / decided if decided >= 10 else None
+    open_weg = q("SELECT COUNT(*) FROM items WHERE status='weg' AND checked_at IS NULL")[0][0]
+    open_weg_24h = q("SELECT COUNT(*) FROM items WHERE status='weg' AND checked_at IS NULL AND gone_at >= ?",
+                     now - 86400)[0][0]
+    unklar = q("SELECT COUNT(*) FROM items WHERE status='unklar'")[0][0]
+    sales_24h = q("SELECT COUNT(*) FROM sales WHERE ts >= ?", now - 86400)[0][0]
+    # Stichprobe nach Alter: welcher Anteil ist nach x Stunden verkauft?
+    curve = []
+    for lo, hi, label in ((0, 12, "bis 12 Std."), (12, 48, "1–2 Tage"), (48, 120, "2–5 Tage"), (120, 1e9, "ab 5 Tagen")):
+        r = q("SELECT COUNT(*), SUM(sold=1) FROM checks WHERE reason='stichprobe' AND sold >= 0 "
+              "AND age_h >= ? AND age_h < ? AND ts >= ?", lo, hi, now - 30 * 86400)[0]
+        curve.append({"label": label, "n": r[0], "sold": (r[1] or 0) / r[0] if r[0] else None})
+    # Wie lange bleibt ein Inserat im Blick des Scanners?
+    spans = [r[0] for r in q("SELECT (last_seen - first_seen) / 60 FROM items WHERE first_seen BETWEEN ? AND ? "
+                             "ORDER BY RANDOM() LIMIT 3000", now - 30 * 3600, now - 6 * 3600)]
+    seen_once = sum(1 for x in spans if x < 1) / len(spans) if spans else None
+    return {"by_reason": by, "weg_sold_share": share, "open_weg": open_weg, "unklar": unklar,
+            "sales_24h": sales_24h,
+            "est_sales_24h": round(sales_24h + share * open_weg_24h) if share is not None else None,
+            "curve": curve, "watch_min": _median(spans), "seen_once": seen_once}
+
+
+def overview(store: MarketStore, segments: dict, now: float | None = None, days: int = 30,
+             host: str = "www.vinted.de") -> dict:
     now = now or time.time()
     since = now - days * 86400
     q = store.query
     c = store.counts(now)
 
     # Verkaufsquote aus der Stichprobe: Anteil verkauft bei Prüfungen nach ≥ 2 Tagen
-    chk = q("SELECT brand_key, cat, age_h, sold FROM checks WHERE ts >= ? AND sold >= 0", since)
+    chk = q("SELECT brand_key, cat, age_h, sold FROM checks WHERE ts >= ? AND sold >= 0 AND reason='stichprobe'", since)
     late = [r for r in chk if r[2] >= 48]
     sell_rate = sum(r[3] for r in late) / len(late) if len(late) >= 10 else None
     early = [r for r in chk if r[2] <= 30]
@@ -115,7 +149,16 @@ def overview(store: MarketStore, segments: dict, now: float | None = None, days:
     for b in best:
         b["sold_after_h"] = sold_ids.get(b["id"])
 
-    return {"counts": c, "db_mb": store.size_mb(), "sell_rate": sell_rate, "sell_24h": sell_24h,
+    for b in best:
+        b["url"] = f"https://{host}/items/{b['id']}"
+
+    recent = [dict(r) for r in q(
+        "SELECT id, ts, title, brand, cat_path, cat, size, cond, price, list_price, hours FROM sales "
+        "ORDER BY ts DESC LIMIT 25")]
+    for r in recent:
+        r["url"] = f"https://{host}/items/{r['id']}"
+
+    return {"counts": c, "db_mb": store.size_mb(), "tracking": tracking(store, now), "recent_sales": recent, "sell_rate": sell_rate, "sell_24h": sell_24h,
             "checks_late": len(late), "med_hours": _median(hours), "fast_share":
             round(sum(1 for h in hours if h <= 24) / len(hours), 2) if hours else None,
             "series": series, "brands": brands[:25], "listed_brands": [{"brand": b, "listed_7d": n} for b, n in listed],

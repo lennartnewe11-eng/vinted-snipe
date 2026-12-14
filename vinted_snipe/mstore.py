@@ -6,6 +6,10 @@ Eigene Datei (``market.db`` neben ``data.db``), damit das alte Radar unberührt 
 * ``sales``  – bestätigte Verkäufe mit Preis und Zeit bis zum Verkauf (bleiben dauerhaft)
 * ``checks`` – Ergebnis jeder Nachprüfung (verkauft ja/nein nach x Stunden) für Verkaufsquoten
 * ``daily``  – Tageszahlen je Marke und Kategorie, damit Trends auch nach dem Löschen bleiben
+* ``history`` – Inserate mit bekanntem Ausgang (verkauft, verschwunden, gelöscht, nachgeprüft); bleiben
+  dauerhaft, auch wenn ``items`` nach der Speicherdauer aufgeräumt wird
+
+Sicherungen (``backup``) kopieren die dauerhaften Tabellen in eine eigene kleine Datei.
 """
 
 from __future__ import annotations
@@ -76,7 +80,8 @@ CREATE TABLE IF NOT EXISTS checks (
     brand_key TEXT,
     cat       INTEGER,
     price     REAL,
-    sold      INTEGER NOT NULL        -- 1 verkauft, 0 noch zu haben, -1 gelöscht/ausgeblendet
+    sold      INTEGER NOT NULL,       -- 1 verkauft, 0 noch zu haben, -1 gelöscht/ausgeblendet
+    reason    TEXT                    -- weg | stichprobe | deal | vorab | erneut
 );
 CREATE INDEX IF NOT EXISTS checks_group ON checks(brand_key, cat);
 
@@ -87,6 +92,24 @@ CREATE TABLE IF NOT EXISTS daily (
     listed    INTEGER DEFAULT 0,
     med_price REAL,
     PRIMARY KEY (day, brand_key, cat)
+);
+
+CREATE TABLE IF NOT EXISTS history (
+    id          INTEGER PRIMARY KEY,
+    title       TEXT,
+    brand       TEXT,
+    brand_key   TEXT,
+    cat         INTEGER,
+    cat_path    TEXT,
+    size        TEXT,
+    cond        TEXT,
+    price_first REAL,
+    price       REAL,
+    first_seen  REAL,
+    last_seen   REAL,
+    status      TEXT,
+    gone_at     REAL,
+    checked_at  REAL
 );
 
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -119,6 +142,9 @@ class MarketStore:
         self.lock = threading.RLock()
         with self.lock:
             self._db.executescript(SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(checks)")}
+            if "reason" not in cols:          # ältere Datenbank
+                self._db.execute("ALTER TABLE checks ADD COLUMN reason TEXT")
 
     # ---------- Einstellungen ----------
     def get_setting(self, key, default=None):
@@ -188,26 +214,39 @@ class MarketStore:
             r = self._db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
         return dict(r) if r else None
 
-    def record_check(self, item: dict, d, now: float, fast: bool = False) -> str:
-        """Ergebnis einer Nachprüfung speichern. Gibt den neuen Status zurück."""
+    def record_check(self, item: dict, d, now: float, fast: bool = False, reason: str = "") -> str:
+        """Ergebnis einer Nachprüfung speichern. Gibt den neuen Status zurück.
+
+        * 404 → gelöscht, * verkauft → Verkauf mit Preis,
+        * reserviert → noch zu haben, in 6 Std. erneut prüfen (wird oft verkauft),
+        * nicht kaufbar, aber (noch) nicht als verkauft markiert → meist läuft gerade ein Kauf:
+          „unklar“, in 3 Std. erneut prüfen (nach 7 Tagen gilt es als gelöscht).
+        """
         age_h = (now - item["first_seen"]) / 3600
+        due = None
         if d.gone:
             status, sold = "entfernt", -1
         elif d.sold:
             status, sold = "verkauft", 1
-        elif d.closed or d.reserved:
-            status, sold = ("aktiv", 0) if d.reserved else ("entfernt", -1)
+        elif d.reserved:
+            status, sold, due = "aktiv", 0, now + 6 * 3600
+        elif d.closed:
+            if age_h < 7 * 24:
+                status, sold, due = "unklar", None, now + 3 * 3600
+            else:
+                status, sold = "entfernt", -1
         else:
             status, sold = "aktiv", 0
         price = d.price if d.price else item["price"]
         cat_path = " › ".join(d.category_path) if d.category_path else item.get("cat_path")
         with self.lock:
             self._db.execute(
-                "UPDATE items SET status=?, checked_at=?, check_due=NULL, price=?, cat_path=COALESCE(?, cat_path), "
+                "UPDATE items SET status=?, checked_at=?, check_due=?, price=?, cat_path=COALESCE(?, cat_path), "
                 "favs=COALESCE(?, favs), image=COALESCE(image, ?) WHERE id=?",
-                (status, now, price, cat_path, d.favourites, getattr(d, "photo", "") or None, item["id"]))
-            self._db.execute("INSERT INTO checks VALUES (?,?,?,?,?,?,?)",
-                             (item["id"], now, age_h, item["brand_key"], item["cat"], price, sold))
+                (status, now, due, price, cat_path, d.favourites, getattr(d, "photo", "") or None, item["id"]))
+            if sold is not None:
+                self._db.execute("INSERT INTO checks VALUES (?,?,?,?,?,?,?,?)",
+                                 (item["id"], now, age_h, item["brand_key"], item["cat"], price, sold, reason or None))
             if sold == 1:
                 # Verkauft irgendwann zwischen "zuletzt gesehen" und jetzt
                 last = item.get("gone_at") or item["last_seen"]
@@ -228,7 +267,7 @@ class MarketStore:
             out = [dict(r) for r in gone]
             if len(out) < limit:
                 rows = self._db.execute(
-                    "SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? AND status='aktiv' "
+                    "SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar') "
                     "ORDER BY check_due LIMIT ?", (now, limit - len(out))).fetchall()
                 out += [dict(r) for r in rows]
         return out
@@ -246,12 +285,13 @@ class MarketStore:
         with self.lock:
             return bool(self._db.execute(
                 "SELECT 1 FROM items WHERE (status='weg' AND checked_at IS NULL) OR "
-                "(check_due IS NOT NULL AND check_due <= ? AND status='aktiv') LIMIT 1", (now,)).fetchone())
+                "(check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar')) LIMIT 1",
+                (now,)).fetchone())
 
     def expire_checks(self, now: float, max_late_h: float = 12) -> int:
         """Stichproben, die wir nicht rechtzeitig geschafft haben, verfallen lassen."""
         with self.lock:
-            return self._db.execute("UPDATE items SET check_due=NULL WHERE check_due < ?",
+            return self._db.execute("UPDATE items SET check_due=NULL WHERE check_due < ? AND status != 'unklar'",
                                     (now - max_late_h * 3600,)).rowcount
 
     def top(self, since: float, limit: int = 600, min_profit: float = -1e9) -> list[dict]:
@@ -284,8 +324,9 @@ class MarketStore:
 
     def checks_since(self, since: float) -> list[tuple]:
         with self.lock:
-            return self._db.execute("SELECT brand_key, cat, age_h, sold FROM checks WHERE ts >= ?",
-                                    (since,)).fetchall()
+            # nur unverzerrte Stichproben: Verschwundene und Deals verkaufen sich überdurchschnittlich oft
+            return self._db.execute("SELECT brand_key, cat, age_h, sold FROM checks WHERE ts >= ? "
+                                    "AND reason = 'stichprobe'", (since,)).fetchall()
 
     # ---------- Momentaufnahmen je Bereich (für "aus der Liste verschwunden") ----------
     def get_snapshot(self, seg: str) -> tuple[float, list[int]]:
@@ -319,13 +360,98 @@ class MarketStore:
     def prune(self, now: float, keep_days: float) -> int:
         """Alte Inserate löschen (Verkäufe und Prüfergebnisse bleiben in sales/checks)."""
         self.roll_daily(now)
+        cutoff = now - keep_days * 86400
         with self.lock:
-            n = self._db.execute("DELETE FROM items WHERE first_seen < ?", (now - keep_days * 86400,)).rowcount
+            self.archive(cutoff)
+            n = self._db.execute("DELETE FROM items WHERE first_seen < ?", (cutoff,)).rowcount
             # Bilder nur so lange behalten, wie ein Inserat noch ein Deal werden kann (spart Platz)
             self._db.execute("UPDATE items SET image=NULL WHERE first_seen < ? AND image IS NOT NULL "
                              "AND (profit IS NULL OR profit <= 0)", (now - 12 * 3600,))
             self._db.execute("DELETE FROM checks WHERE ts < ?", (now - 120 * 86400,))
         return n
+
+    def archive(self, before: float = 1e12) -> int:
+        """Inserate mit bekanntem Ausgang dauerhaft in ``history`` übernehmen."""
+        with self.lock:
+            return self._db.execute(
+                "INSERT OR REPLACE INTO history SELECT id, title, brand, brand_key, cat, cat_path, size, cond, "
+                "price_first, price, first_seen, last_seen, status, gone_at, checked_at FROM items "
+                "WHERE first_seen < ? AND (status != 'aktiv' OR checked_at IS NOT NULL)", (before,)).rowcount
+
+    # ---------- Sichern und Exportieren ----------
+    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings")
+
+    def backup(self, dest_dir, full: bool = False, keep: int = 14, now: float | None = None) -> dict:
+        """Sicherung in eine eigene Datei. Standard: nur die dauerhaften Daten (Verkäufe, Prüfungen,
+        Verlauf, Tageszahlen, Einstellungen) – klein. ``full``: die komplette Datenbank."""
+        now = now or time.time()
+        dest = Path(os.path.expanduser(str(dest_dir)))
+        dest.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d_%H-%M", time.localtime(now))
+        prefix = "vinted-markt-komplett-" if full else "vinted-markt-"
+        fn = dest / f"{prefix}{stamp}.db"
+        tmp = fn.with_suffix(".tmp")
+        if tmp.exists():
+            tmp.unlink()
+        with self.lock:
+            self.archive(now)                      # was bisher bekannt ist, kommt mit in die Sicherung
+            if full:
+                dst = sqlite3.connect(str(tmp))
+                self._db.backup(dst)
+                dst.close()
+            else:
+                self._db.execute("ATTACH DATABASE ? AS bk", (str(tmp),))
+                try:
+                    for t in self.BACKUP_TABLES:
+                        self._db.execute(f"CREATE TABLE bk.{t} AS SELECT * FROM main.{t}")
+                finally:
+                    self._db.execute("DETACH DATABASE bk")
+        os.replace(tmp, fn)
+        # alte Sicherungen derselben Art aufräumen
+        old = sorted(p for p in dest.glob(prefix + "*.db") if (full or "komplett" not in p.name))
+        for p in old[:-keep]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        return {"path": str(fn), "mb": round(fn.stat().st_size / 1e6, 2), "ts": now}
+
+    def export_rows(self, what: str) -> tuple[list[str], list[tuple]]:
+        """Spalten und Zeilen für den CSV-Export (ohne Link; den ergänzt der Server)."""
+        with self.lock:
+            if what == "sales":
+                cols = ["id", "verkauft_um", "titel", "marke", "kategorie", "groesse", "zustand", "verkaufspreis",
+                        "angebotspreis", "stunden_bis_verkauf"]
+                rows = self._db.execute(
+                    "SELECT id, datetime(ts,'unixepoch','localtime'), title, brand, COALESCE(cat_path, cat), size, "
+                    "cond, price, list_price, round(hours,1) FROM sales ORDER BY ts DESC").fetchall()
+            elif what == "history":
+                self.archive()
+                cols = ["id", "zuerst_gesehen", "titel", "marke", "kategorie", "groesse", "zustand", "preis_anfangs",
+                        "preis_zuletzt", "status", "verschwunden_um", "geprueft_um"]
+                rows = self._db.execute(
+                    "SELECT id, datetime(first_seen,'unixepoch','localtime'), title, brand, COALESCE(cat_path, cat), "
+                    "size, cond, price_first, price, status, datetime(gone_at,'unixepoch','localtime'), "
+                    "datetime(checked_at,'unixepoch','localtime') FROM history ORDER BY first_seen DESC").fetchall()
+            else:
+                raise ValueError(what)
+        return cols, [tuple(r) for r in rows]
+
+    def touch(self, ids: list[int], now: float) -> int:
+        """Bekannte Inserate wurden (tiefer in der Liste) wieder gesehen: noch zu haben."""
+        if not ids:
+            return 0
+        with self.lock:
+            return self._db.execute(
+                f"UPDATE items SET last_seen=?, status=CASE WHEN status='weg' THEN 'aktiv' ELSE status END "
+                f"WHERE id IN ({','.join('?' * len(ids))})", (now, *ids)).rowcount
+
+    def known(self, ids: list[int]) -> set[int]:
+        if not ids:
+            return set()
+        with self.lock:
+            return {r[0] for r in self._db.execute(
+                f"SELECT id FROM items WHERE id IN ({','.join('?' * len(ids))})", ids)}
 
     def size_mb(self) -> float:
         if self.path == ":memory:":

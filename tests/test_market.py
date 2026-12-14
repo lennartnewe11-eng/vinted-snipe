@@ -1,3 +1,6 @@
+import os
+import sqlite3
+import tempfile
 import time
 import unittest
 
@@ -202,6 +205,75 @@ class EngineTest(unittest.TestCase):
         store.prune(time.time(), 7)
         self.assertIsNone(store.get(1))
         self.assertEqual(len(store.sales_since(0)), 1)
+        self.assertEqual(store.query("SELECT status FROM history WHERE id=1")[0][0], "verkauft")   # Verlauf bleibt
+
+
+class TrackingTest(unittest.TestCase):
+    def engine(self):
+        store = MarketStore(":memory:")
+        fake = FakeClient()
+        eng = MarketEngine(store, fake, categories=lambda d: CATS)
+        eng.ensure_segments()
+        return eng, fake, store
+
+    def test_deep_sweep_sees_sales_after_page_one(self):
+        eng, fake, store = self.engine()
+        seg = eng.segments["1242"]
+        base = [L(1000 + i, 30 + i % 9, f"Nike Air {i}") for i in range(250)]
+        fake.lists["1242"] = base
+        eng.poll_segment(seg)                        # Seite 1: die neuesten 96 sind bekannt
+        eng.deep_sweep(seg)
+        # 60 neue Inserate schieben alles nach unten; eins auf altem Platz 50 wird verkauft
+        fake.lists["1242"] = [L(5000 + i, 40) for i in range(60)] + [x for x in base if x.id != 1050]
+        eng.poll_segment(seg)
+        self.assertEqual(store.get(1050)["status"], "aktiv")   # Seite 1 allein merkt es nicht
+        self.assertEqual(eng.deep_sweep(seg), 1)
+        self.assertEqual(store.get(1050)["status"], "weg")
+        self.assertEqual(store.get(1080)["status"], "aktiv")
+        # Nachprüfung als "weg" – zählt nicht in die Verkaufsquote der Stichprobe
+        fake.items[1050] = ItemDetails(sold=True, can_buy=False, closed=True, price=35.0)
+        eng.check_some()
+        self.assertEqual(store.get(1050)["status"], "verkauft")
+        self.assertEqual(store.query("SELECT reason FROM checks WHERE item_id=1050")[0][0], "weg")
+        self.assertEqual(store.checks_since(0), [])
+        self.assertGreater(seg.deep_interval(), 0)
+
+    def test_purchase_in_progress_is_checked_again(self):
+        eng, fake, store = self.engine()
+        now = time.time()
+        fake.lists["1242"] = [L(7, 50)]
+        eng.poll_segment(fake and eng.segments["1242"])
+        st = store.record_check(store.get(7), ItemDetails(closed=True, can_buy=False), now, reason="weg")
+        self.assertEqual(st, "unklar")
+        self.assertEqual(store.query("SELECT COUNT(*) FROM checks")[0][0], 0)
+        self.assertFalse(store.has_due(now + 3600))
+        self.assertTrue(store.has_due(now + 4 * 3600))          # in 3 Std. erneut
+        st = store.record_check(store.get(7), ItemDetails(sold=True, can_buy=False, closed=True), now + 4 * 3600)
+        self.assertEqual(st, "verkauft")
+        st = store.record_check(store.get(7), ItemDetails(reserved=True, can_buy=False), now + 5 * 3600)
+        self.assertEqual(st, "aktiv")                            # reserviert: später nochmal
+
+    def test_backup_and_export_keep_links_and_data(self):
+        eng, fake, store = self.engine()
+        fake.lists["1242"] = [L(9, 20)]
+        eng.poll_segment(eng.segments["1242"])
+        store.record_check(store.get(9), ItemDetails(sold=True, can_buy=False, price=18.0), time.time())
+        with tempfile.TemporaryDirectory() as d:
+            eng.config["backup_dir"] = d
+            eng.config["backup_keep"] = 2
+            infos = [eng.backup(), store.backup(d, keep=2, now=time.time() + 120),
+                     store.backup(d, keep=2, now=time.time() + 240)]
+            files = sorted(os.listdir(d))
+            self.assertEqual(len(files), 2)                      # nur die letzten 2 bleiben
+            c = sqlite3.connect(infos[-1]["path"])
+            self.assertEqual(c.execute("SELECT price FROM sales").fetchall(), [(18.0,)])
+            self.assertEqual(c.execute("SELECT status FROM history").fetchall(), [("verkauft",)])
+            c.close()
+            full = store.backup(d, full=True)
+            self.assertIn("komplett", full["path"])
+        cols, rows = store.export_rows("sales")
+        self.assertEqual(rows[0][0], 9)
+        self.assertIn("verkaufspreis", cols)
 
 
 class SimilarityTest(unittest.TestCase):

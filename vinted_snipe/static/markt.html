@@ -183,6 +183,10 @@ h2.sec { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; colo
       <div class="panel chart" id="chNew"><h3>Neue Inserate pro Stunde</h3><div class="small">vom Scanner gesehen, letzte 48 Std.</div><div class="tip"></div></div>
       <div class="panel chart" id="chSold"><h3>Erkannte Verkäufe pro Stunde</h3><div class="small">auf der Inseratsseite bestätigt, letzte 48 Std.</div><div class="tip"></div></div>
     </div>
+    <h2 class="sec">Wie gut Verkäufe erfasst werden</h2>
+    <div class="panel"><div id="track"></div></div>
+    <h2 class="sec">Zuletzt erkannte Verkäufe</h2>
+    <div class="panel"><div id="recent"></div><div class="small" style="padding-top:8px">Alle Verkäufe als Tabelle (mit Link): <a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf aller Inserate mit bekanntem Ausgang als CSV</a></div></div>
     <h2 class="sec">Marken mit den meisten Verkäufen (30 Tage)</h2>
     <div class="panel"><div id="brands"></div></div>
     <h2 class="sec">Bereiche</h2>
@@ -190,7 +194,7 @@ h2.sec { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; colo
     <h2 class="sec">Was aus den besten Deals wurde (7 Tage)</h2>
     <div class="panel"><div id="best"></div></div>
     <div class="note" style="margin-top:16px">
-      <b>So entstehen die Daten.</b> Der Scanner speichert jedes Inserat, das er sieht. Verschwindet eins kurz nach dem Einstellen aus der „Neueste“-Liste, prüft er die Inseratsseite: verkauft (mit Preis) oder gelöscht. Zusätzlich wird eine Zufallsstichprobe nach 6 Std., 1, 3 und 7 Tagen nachgeprüft – daraus kommen die Verkaufsquoten. Verkäufe bleiben dauerhaft gespeichert, einzelne Inserate so lange wie unter Einstellungen festgelegt.
+      <b>So entstehen die Daten.</b> Der Scanner speichert jedes Inserat, das er sieht. Verschwindet eins aus der „Neueste“-Liste (Seite 1 bei jedem Abruf, Seiten 1–3 bei den tiefen Abrufen), prüft er die Inseratsseite: verkauft (mit Preis), gelöscht oder Kauf läuft (dann später erneut). Zusätzlich wird eine Zufallsstichprobe nach 6 Std., 1, 3 und 7 Tagen nachgeprüft – nur daraus kommen die Verkaufsquoten, weil Verschwundene und Deals sich überdurchschnittlich oft verkaufen. Verkäufe, Prüfergebnisse und Inserate mit bekanntem Ausgang bleiben dauerhaft gespeichert und werden regelmäßig gesichert (Einstellungen).
     </div>
   </section>
 
@@ -351,7 +355,7 @@ async function loadMarket() {
     const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ''}</div></div>`;
     $('#tiles').innerHTML = [
       tile('Inserate gesehen (24 Std.)', num(c.items_24h), `${num(c.items)} gespeichert · ${m.db_mb} MB`),
-      tile('Verkäufe erkannt', num(c.sales), `${num(c.sales_24h)} in 24 Std. · ${num(c.checks)} Nachprüfungen`),
+      tile('Verkäufe bestätigt', num(c.sales), `${num(c.sales_24h)} in 24 Std.` + (m.tracking && m.tracking.est_sales_24h != null ? ` · geschätzt ~${num(m.tracking.est_sales_24h)} inkl. noch nicht geprüfter` : '') + ` · ${num(c.checks)} Nachprüfungen`),
       tile('Verkaufsquote nach 2+ Tagen', pct(m.sell_rate), m.checks_late ? `aus ${num(m.checks_late)} Stichproben` : 'braucht Stichproben (ab 2 Tagen Laufzeit)'),
       tile('Zeit bis zum Verkauf (Median)', m.med_hours == null ? '–' : m.med_hours < 48 ? `${Math.round(m.med_hours)} Std.` : `${Math.round(m.med_hours / 24)} Tage`, m.fast_share != null ? `${pct(m.fast_share)} am ersten Tag verkauft` : ''),
       tile('Treffsicherheit der Schätzung', m.accuracy && m.accuracy.mdape != null ? `±${Math.round(m.accuracy.mdape * 100)} %` : '–',
@@ -371,10 +375,28 @@ async function loadMarket() {
       { h: 'Verkäufe', n: 1, f: r => num(r.sales) }, { h: 'Verkaufspreis (Median)', n: 1, f: r => eur(r.med_sold) },
       { h: 'Verkaufsquote', n: 1, f: r => pct(r.sell_rate) }], m.categories);
     $('#best').innerHTML = table([
-      { h: 'Inserat', f: r => `<a href="https://www.vinted.de/items/${r.id}" target="_blank" rel="noopener">${esc(r.title)}</a><div class="small">${esc(r.brand)}</div>` },
+      { h: 'Inserat', f: r => `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a><div class="small">${esc(r.brand)}</div>` },
       { h: 'Preis', n: 1, f: r => eur(r.price) }, { h: 'Wert', n: 1, f: r => eur(r.value) }, { h: 'Gewinn', n: 1, f: r => eur(r.profit) },
       { h: 'Was passiert ist', f: r => r.status === 'verkauft' ? `<span class="pill sold">verkauft${r.sold_after_h != null ? ' nach ' + (r.sold_after_h < 1 ? Math.max(1, Math.round(r.sold_after_h * 60)) + ' Min.' : Math.round(r.sold_after_h) + ' Std.') : ''}</span>`
-        : r.status === 'weg' ? '<span class="pill">aus der Liste verschwunden, wird geprüft</span>' : r.status === 'entfernt' ? '<span class="pill">gelöscht</span>' : `<span class="pill">noch zu haben · eingestellt ${ago(r.first_seen)}</span>` }], m.best);
+        : r.status === 'weg' ? '<span class="pill">aus der Liste verschwunden, wird geprüft</span>' : r.status === 'unklar' ? '<span class="pill">Kauf läuft vermutlich, wird erneut geprüft</span>' : r.status === 'entfernt' ? '<span class="pill">gelöscht</span>' : `<span class="pill">noch zu haben · eingestellt ${ago(r.first_seen)}</span>` }], m.best);
+    const link = r => `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>`;
+    const dur = h => h == null ? '–' : h < 1 ? `${Math.max(1, Math.round(h * 60))} Min.` : h < 48 ? `${Math.round(h)} Std.` : `${Math.round(h / 24)} Tage`;
+    $('#recent').innerHTML = table([
+      { h: 'Inserat', f: r => `${link(r)}<div class="small">${esc([r.brand, r.size, r.cond].filter(Boolean).join(' · '))}</div>` },
+      { h: 'Kategorie', f: r => esc((r.cat_path || '').split(' › ').slice(0, 3).join(' › ')) },
+      { h: 'eingestellt für', n: 1, f: r => eur(r.list_price) }, { h: 'verkauft für', n: 1, f: r => eur(r.price) },
+      { h: 'verkauft nach', n: 1, f: r => dur(r.hours) }, { h: 'erkannt', n: 1, f: r => ago(r.ts) }], m.recent_sales || []);
+    const t = m.tracking || {};
+    const names = { weg: 'aus der Liste verschwunden', stichprobe: 'Zufallsstichprobe', deal: 'Deal nach 45 Min.', vorab: 'vor dem Anzeigen', erneut: 'erneut (reserviert/Kauf lief)', alt: 'vor diesem Update' };
+    const rows = Object.entries(t.by_reason || {}).map(([k, v]) => ({ k, ...v }));
+    $('#track').innerHTML = `<p class="small" style="margin:0 0 8px">Ein Inserat bleibt im Median <b>${t.watch_min == null ? '–' : Math.round(t.watch_min) + ' Min.'}</b> im Blick des Scanners, ${pct(t.seen_once)} werden nur ein einziges Mal gesehen.
+      Bestätigt werden deshalb vor allem Verkäufe in den ersten Minuten. Spätere Verkäufe erfassen die tiefen Abrufe (Seiten 1–3) und die Zufallsstichprobe.
+      ${t.weg_sold_share != null ? `Von den verschwundenen Inseraten waren <b>${pct(t.weg_sold_share)}</b> verkauft, der Rest gelöscht.` : ''}
+      Offen: ${num(t.open_weg)} verschwundene noch nicht geprüft${t.unklar ? `, ${num(t.unklar)} mit laufendem Kauf` : ''}.</p>` +
+      table([{ h: 'Anlass der Prüfung (7 Tage)', f: r => esc(names[r.k] || r.k) }, { h: 'geprüft', n: 1, f: r => num(r.n) },
+        { h: 'verkauft', n: 1, f: r => num(r.sold) }, { h: 'gelöscht', n: 1, f: r => num(r.removed) }, { h: 'noch zu haben', n: 1, f: r => num(r.active) }], rows) +
+      `<div class="small" style="margin:10px 0 4px">Zufallsstichprobe – Anteil verkauft nach Alter des Inserats:</div>` +
+      table([{ h: 'Alter', f: r => esc(r.label) }, { h: 'Stichproben', n: 1, f: r => num(r.n) }, { h: 'verkauft', n: 1, f: r => r.n >= 10 ? pct(r.sold) : '–' }], t.curve || []);
   } catch (e) { showErr(e); }
 }
 
@@ -407,8 +429,15 @@ async function loadSettings() {
     row('Höchstpreis (dein Budget pro Kauf)', `<input type="number" data-k="max_price" value="${c.max_price ?? ''}" placeholder="egal" min="0" step="10"> €`, 'Filtert schon bei Vinted. So landet das ganze Tempo bei Inseraten, die du auch kaufen würdest.'),
     row('Versandkosten beim Kauf', `<input type="number" data-k="ship_in" value="${c.ship_in}" min="0" step="0.5"> €`, 'Zahlst du als Käufer zusätzlich zum Preis und zum Käuferschutz (0,70 € + 5 %). Beim Weiterverkauf zahlt der nächste Käufer Versand und Gebühr.'),
     row('Tempo', `<select data-k="scan_rate">${[[20, 'sparsam – 20'], [30, 'normal – 30'], [40, 'zügig – 40'], [60, 'schnell – 60 (Vinted bremst eher)']].map(([v, l]) => `<option value="${v}" ${+c.scan_rate === v ? 'selected' : ''}>${l} Anfragen/Min.</option>`).join('')}</select>`, 'Bremst Vinted, senkt der Scanner das Tempo von selbst.'),
-    row('Anteil für Nachprüfungen', `<select data-k="check_share">${[[0.15, '15 %'], [0.25, '25 %'], [0.4, '40 %']].map(([v, l]) => `<option value="${v}" ${+c.check_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>`, 'Nachprüfungen erkennen Verkäufe (mit Preis) – mehr davon heißt bessere Marktdaten, aber weniger neue Inserate.'),
-    row('Speicherdauer für Inserate', `<input type="number" data-k="keep_days" value="${c.keep_days}" min="1" max="60"> Tage`, 'Bestätigte Verkäufe und Tageszahlen bleiben immer gespeichert.'),
+    row('Anteil für Nachprüfungen', `<select data-k="check_share">${[[0.15, '15 %'], [0.25, '25 %'], [0.3, '30 %'], [0.4, '40 %']].map(([v, l]) => `<option value="${v}" ${+c.check_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>`, 'Nachprüfungen erkennen Verkäufe (mit Preis) – mehr davon heißt bessere Marktdaten, aber weniger neue Inserate.'),
+    row('Speicherdauer für Inserate', `<input type="number" data-k="keep_days" value="${c.keep_days}" min="1" max="60"> Tage`, 'Gilt für Inserate ohne bekannten Ausgang (rund 300 MB pro Tag). Verkäufe, Prüfergebnisse, Tageszahlen und Inserate mit bekanntem Ausgang (verkauft, verschwunden, gelöscht) bleiben immer gespeichert.'),
+    row('Sicherung', `<input type="text" data-k="backup_dir" value="${esc(c.backup_dir || '')}" placeholder="${esc(c.backup_dir_effective || '')}" style="width:min(420px,100%)">
+      <div style="margin-top:6px">alle <select data-k="backup_hours">${[[0, 'nie (aus)'], [1, '1 Std.'], [6, '6 Std.'], [24, '24 Std.']].map(([v, l]) => `<option value="${v}" ${+c.backup_hours === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      · aufheben: <input type="number" data-k="backup_keep" value="${c.backup_keep}" min="1" max="365"> Sicherungen</div>
+      <div style="margin-top:6px"><button class="mini-btn" data-backup="0">Jetzt sichern</button> <button class="mini-btn" data-backup="1">Komplett sichern (inkl. aller Inserate)</button></div>
+      <div class="small" id="bkInfo" style="margin-top:4px">${c.last_backup && c.last_backup.path ? `Letzte Sicherung ${ago(c.last_backup.ts)}: ${esc(c.last_backup.path)} (${String(c.last_backup.mb).replace('.', ',')} MB)` : 'Noch keine Sicherung.'}</div>`,
+      'Gesichert werden Verkäufe, Prüfergebnisse, Inserate mit bekanntem Ausgang, Tageszahlen und Einstellungen – klein, ein paar MB. Leer = Ordner „backups“ neben der Datenbank. Tipp: einen Ordner in iCloud Drive oder Dropbox eintragen, dann liegt die Sicherung auch außerhalb des Rechners. Beim Beenden mit Strg + C wird ebenfalls gesichert.'),
+    row('Export', `<a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf als CSV</a>`, 'Für Excel/Numbers, jede Zeile mit Link zum Inserat auf Vinted.'),
     row('Kinderartikel', `<label class="check"><input type="checkbox" data-k="hide_kids" ${c.hide_kids ? 'checked' : ''}> ausblenden</label>`),
     row('Scanner', `<div class="seg" id="modeSeg"><button data-mode="markt" class="${c.mode === 'markt' ? 'on' : ''}">Markt-Scanner (neu)</button><button data-mode="radar" class="${c.mode === 'radar' ? 'on' : ''}">Radar mit eigenen Suchen (alt)</button></div>`, 'Es läuft immer nur einer, damit Vinted nicht bremst. Das alte Radar findest du unter <a href="/radar">/radar</a>, den Vinted-Login unter <a href="/klassisch">/klassisch</a> → Profil & Quellen.'),
   ].join('') + '<div class="small" id="saved" style="padding-top:10px"></div>';
@@ -419,6 +448,13 @@ $('#form').addEventListener('change', async e => {
   try { await api('/api/v3/config', { [el.dataset.k]: v }); $('#saved').textContent = '✓ gespeichert'; } catch (err) { showErr(err); }
 });
 $('#form').addEventListener('click', async e => {
+  const bk = e.target.closest('[data-backup]');
+  if (bk) {
+    bk.disabled = true; $('#bkInfo').textContent = 'sichert …';
+    try { const r = await api('/api/v3/backup', { full: bk.dataset.backup === '1' }); $('#bkInfo').textContent = `✓ gesichert: ${r.path} (${String(r.mb).replace('.', ',')} MB)`; }
+    catch (err) { $('#bkInfo').textContent = 'Sicherung fehlgeschlagen: ' + err.message; }
+    bk.disabled = false; return;
+  }
   const b = e.target.closest('[data-mode]'); if (!b) return;
   await api('/api/v3/mode', { mode: b.dataset.mode }); loadSettings(); loadPulse();
 });
