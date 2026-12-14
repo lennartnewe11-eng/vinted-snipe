@@ -77,7 +77,15 @@ DEFAULT_CONFIG = {
     "offer_discount": "auto",  # Preisvorschläge von Verkaufspreisen abziehen: "auto" (laut Studie), Prozent, 0 = aus
     "ticker_share": 0.12,    # Anteil für gezielte Abfragen der wichtigsten Börsen-Werte
     "watch_auto": 25,        # so viele Börsen-Produkte (die umsatzstärksten) gezielt abfragen, dazu deine Merkliste
+    "deal_focus": True,      # solange die Deals-Seite offen ist: Tempo vor allem für neue Inserate
 }
+
+ROUND_SIZE = 10              # Deal-Runde: so viele der ergiebigsten Bereiche sofort abfragen
+ROUND_MAX_S = 90.0           # spätestens dann ist eine Deal-Runde vorbei
+WATCH_S = 75.0               # so lange nach dem letzten Abruf der Deals-Seite gilt sie als offen
+# Anteile für Nachprüfungen, tiefe Abrufe und gezielte Abfragen, solange jemand die Deals-Seite ansieht:
+# Das frei werdende Tempo geht an neue Inserate (Marktdaten werden dann etwas langsamer gesammelt).
+FOCUS = {"check": 0.5, "deep": 0.34, "ticker": 0.5}
 
 REFRESH = 120.0              # Vinted liefert pro Abfrage nur etwa alle 2 Min. Neues
 MAX_IDLE = 3600.0            # jeder Bereich spätestens stündlich
@@ -252,6 +260,8 @@ class MarketEngine:
         self.last_watch = 0.0
         self.last_split = 0.0
         self.last_boerse = 0.0
+        self.watching_until = 0.0                      # Deals-Seite offen (Schwerpunkt neue Inserate)
+        self.round: dict = {}                          # Deal-Runde (Knopf „Neue Deals suchen“)
         self.boerse = Boerse(store, cats=self.categories,
                              offer=lambda: self.config.get("offer_discount", "auto"),
                              ratio=lambda: self.index.ratio_all if self.index.built else 0.85,
@@ -283,8 +293,8 @@ class MarketEngine:
                 v = max(1, min(365, int(v or 14)))
             elif k == "keep_days":
                 v = max(1, min(60, int(v)))
-            elif k in ("enabled", "hide_kids"):
-                v = bool(v)
+            elif k in ("enabled", "hide_kids", "deal_focus"):
+                v = v not in (False, 0, "0", "false", "False", "")
             elif k == "skip_segments":
                 v = [str(x) for x in (v or [])]
             elif k == "offer_discount":
@@ -511,6 +521,81 @@ class MarketEngine:
         self.boerse.overview()               # gleich vorrechnen: Oberfläche und Merkliste sind dann schnell
         self.last_watch = 0.0
 
+    # ---------- Deals live ----------
+    def watch(self, now: float | None = None) -> None:
+        """Die Deals-Seite ist gerade offen (sichtbar): Tempo vor allem für neue Inserate."""
+        self.watching_until = (now or time.time()) + WATCH_S
+
+    def focus(self, now: float) -> bool:
+        return bool(self.config.get("deal_focus", True)) and now < self.watching_until
+
+    def deal_round(self, n: int = ROUND_SIZE, now: float | None = None) -> dict:
+        """Sofort nach neuen Deals suchen: die Bereiche, in denen gerade am meisten Gewinn zu erwarten ist
+        und bei denen Vinted schon Neues hat (letzter Abruf vor mindestens ~2 Min.), zuerst – innerhalb
+        des Tempos, ohne die Schätzungen der Bereiche zu verfälschen."""
+        now = now or time.time()
+        if self.round.get("active"):
+            return self.round_status(now)
+        skip = set(self.config.get("skip_segments") or [])
+        cands = []
+        for s in list(self.segments.values()) + list(self.tq.values()):
+            if s.id in skip:
+                continue
+            dt = now - s.last_poll if s.last_poll else 3600.0
+            if dt < REFRESH * 0.9:
+                continue                                  # dort hat Vinted noch nichts Neues
+            cands.append((min(PER_PAGE, s.rate * dt / 60) * max(s.vpi, 0.0), s.id))
+        ids = [sid for _, sid in sorted(cands, key=lambda x: -x[0])[:max(1, int(n))]]
+        self.round = {"active": bool(ids), "started": now, "ids": ids, "sent": [], "done": 0, "new": 0,
+                      "total": len(ids), "ended": None if ids else now}
+        self._wake.set()
+        return self.round_status(now)
+
+    def round_status(self, now: float | None = None) -> dict:
+        r = self.round
+        if not r:
+            return {"active": False}
+        now = now or time.time()
+        if r.get("active") and now - r["started"] > ROUND_MAX_S + 30:   # Scanner steht: nicht ewig „läuft“
+            r["active"], r["ended"] = False, now
+        return {k: r.get(k) for k in ("active", "started", "ended", "total", "done", "new")}
+
+    def _round_poll(self, seg: Segment, r: dict) -> None:
+        n = 0
+        try:
+            n = self.poll_segment(seg)
+        finally:                                          # zählt für die Runde, die die Abfrage gestartet hat
+            r["done"] = r.get("done", 0) + 1
+            r["new"] = r.get("new", 0) + (n or 0)
+
+    def _round_step(self, now: float, rate: float, budget: float) -> bool:
+        """Läuft eine Deal-Runde? Dann ihre Abfragen zuerst (True: in diesem Durchlauf nichts anderes)."""
+        r = self.round
+        if not r.get("active"):
+            return False
+        pending = [i for i in r["ids"] if i not in r["sent"]]
+        running = any(("seg:" + i) in self.inflight for i in r["ids"])
+        if (not pending and not running) or now - r["started"] > ROUND_MAX_S:
+            r["active"], r["ended"] = False, now
+            return False
+        for sid in pending:
+            if rate >= budget:
+                break
+            seg = self.segments.get(sid) or self.tq.get(sid)
+            if seg is None:
+                r["sent"].append(sid)
+                r["done"] += 1
+                continue
+            if ("seg:" + sid) in self.inflight:          # wird gerade ohnehin abgefragt
+                r["sent"].append(sid)
+                r["done"] += 1
+                continue
+            if self._submit("seg:" + sid, self._round_poll, seg, r):
+                r["sent"].append(sid)
+                rate += 1
+        self.status["phase"] = "sucht neue Deals"
+        return True
+
     # ---------- Tempo ----------
     def rate_per_min(self, now: float) -> float:
         self._req_hist.append((now, self.client.requests))
@@ -575,15 +660,20 @@ class MarketEngine:
         budget = self.budget_now
         rate = self.rate_per_min(now)
         self.status["rate"] = round(rate)
+        # 0. Deal-Runde (Knopf „Neue Deals suchen“): ihre Abfragen vor allem anderen
+        if self._round_step(now, rate, budget):
+            return
+        # Deals-Seite offen: weniger Nachprüfungen, tiefe und gezielte Abfragen, mehr neue Inserate
+        fc = FOCUS if self.focus(now) else {"check": 1.0, "deep": 1.0, "ticker": 1.0}
         # 1. Nachprüfungen (Verkäufe erkennen, Top-Deals bestätigen) – ihr Anteil am Tempo
         recent_checks = sum(1 for t in self.checks_done if now - t < 60)
         backlog = bool(self.verify) or self.store.has_due(now)
-        if recent_checks < budget * cfg["check_share"] and rate < budget and backlog:
+        if recent_checks < budget * cfg["check_share"] * fc["check"] and rate < budget and backlog:
             self._submit("check", self.check_some)
         # 2. Tiefe Abrufe: Inserate länger beobachten, damit auch spätere Verkäufe auffallen
         recent_deep = sum(1 for t in self.deep_done if now - t < 60)
         skip = set(cfg.get("skip_segments") or [])
-        if recent_deep < budget * cfg.get("deep_share", 0.15) and rate < budget:
+        if recent_deep < budget * cfg.get("deep_share", 0.15) * fc["deep"] and rate < budget:
             due = [(s.deep_priority(now), s) for s in self.segments.values() if s.id not in skip and s.last_poll]
             due = [x for x in due if x[0] > 0]
             if due:
@@ -595,7 +685,7 @@ class MarketEngine:
             self.last_watch = now
             self.refresh_watch()
         recent_t = sum(1 for t in self.ticker_done if now - t < 60)
-        if self.tq and recent_t < budget * cfg.get("ticker_share", 0.12) and rate < budget:
+        if self.tq and recent_t < budget * cfg.get("ticker_share", 0.12) * fc["ticker"] and rate < budget:
             tot = sum(q.polls for q in self.tq.values())
             gain, q = max(((q.expected_gain(now, tot), q) for q in self.tq.values()), key=lambda x: x[0])
             if gain >= 0 and self._submit("seg:" + q.id, self.poll_segment, q):
@@ -818,13 +908,11 @@ class MarketEngine:
         self.store.expire_checks(now)
 
     # ---------- Für die Oberfläche ----------
-    def deals(self, f: dict, limit: int = 120) -> dict:
-        now = time.time()
-        max_age_h = float(f.get("max_age_h") or 24)
-        rows = self.store.top(now - max_age_h * 3600, limit=1500, min_profit=float(f.get("min_profit") or 0))
+    def _deal_dicts(self, rows: list[dict], f: dict, now: float, seen: set) -> list[dict]:
+        """Gespeicherte Inserate nach den Filtern der Deals-Seite sieben und für die Anzeige aufbereiten."""
         cfg = self.config
         roots = set(f.get("roots") or [])
-        out, seen = [], set()
+        out = []
         for r in rows:
             if r["status"] != "aktiv":
                 continue
@@ -847,7 +935,7 @@ class MarketEngine:
                                                 ("Fälschungsrisiko", "defekt/Fake-Hinweis im Titel",
                                                  "auffällig billig")):
                 continue
-            seg = self.segments.get(r["seg"])
+            seg = self.segments.get(r["seg"]) or self.tq.get(r["seg"])
             path = self.cat_path(r["cat"])
             root = seg.root if seg else " › ".join(path.split(" › ")[:2])
             if roots and root not in roots:
@@ -860,6 +948,32 @@ class MarketEngine:
             if is_junk(d):
                 continue
             out.append(d)
+        return out
+
+    def deals(self, f: dict, limit: int = 120) -> dict:
+        """Deals für die Oberfläche.
+
+        new_min > 0: zusätzlich „fresh“ – die neuesten Deals der letzten new_min Minuten (höchstens
+        new_limit, neueste zuerst). Sie fehlen dann in „items“, damit nichts doppelt steht. n_fresh zählt
+        alle im Zeitraum, n_since die seit dem Zeitpunkt since (z. B. dem Start einer Deal-Runde)."""
+        now = time.time()
+        max_age_h = float(f.get("max_age_h") or 24)
+        min_profit = float(f.get("min_profit") or 0)
+        new_min = min(180.0, max(0.0, float(f.get("new_min") or 0)))
+        new_limit = max(0, int(f.get("new_limit") or 12))
+        since = float(f.get("since") or 0)
+        fresh, n_fresh, n_since, seen = [], 0, 0, set()
+        if new_min:
+            rows = self.store.top(now - new_min * 60, limit=3000, min_profit=min_profit)
+            every = sorted(self._deal_dicts(rows, f, now, set()), key=lambda d: -d["first_seen"])
+            n_fresh = len(every)
+            n_since = sum(1 for d in every if since and d["first_seen"] >= since)
+            fresh = every[:new_limit]
+            seen = {(normalize(d["title"]), d["price"], d["brand_key"]) for d in fresh}
+        shown = {d["id"] for d in fresh}
+        rows = [r for r in self.store.top(now - max_age_h * 3600, limit=1500, min_profit=min_profit)
+                if r["id"] not in shown]
+        out = self._deal_dicts(rows, f, now, seen)
         sort = f.get("sort") or "score"
         key = {"score": lambda d: -(d["score"] or 0), "profit": lambda d: -(d["profit"] or 0),
                "roi": lambda d: -d["roi"], "new": lambda d: d["age_min"]}.get(sort, lambda d: -(d["score"] or 0))
@@ -867,9 +981,10 @@ class MarketEngine:
         out = out[:limit]
         # die obersten vor dem Anzeigen auf "noch zu haben" prüfen lassen
         # (Inserate ohne Bild zuerst: die Prüfung holt das Foto von der Inseratsseite)
-        top = [d for d in out[:40] if not d["checked_at"] or now - d["checked_at"] > 900]
+        top = [d for d in fresh + out[:40] if not d["checked_at"] or now - d["checked_at"] > 900]
         self.verify = [d["id"] for d in sorted(top, key=lambda d: bool(d["image"]))][:12]
-        return {"items": out, "index_ready": bool(self.index.built), "n_asks": self.index.n_asks,
+        return {"items": out, "fresh": fresh, "n_fresh": n_fresh, "n_since": n_since, "new_min": new_min,
+                "now": now, "index_ready": bool(self.index.built), "n_asks": self.index.n_asks,
                 "n_sales": self.index.n_sales, "accuracy": self.index.accuracy}
 
     def pulse(self) -> dict:
@@ -882,7 +997,7 @@ class MarketEngine:
                 "segments": len(self.segments), "targeted": len(self.tq),
                 "checks_min": sum(1 for t in self.checks_done if now - t < 60),
                 "new_hour": self.store.query("SELECT COUNT(*) FROM items WHERE first_seen >= ?", now - 3600)[0][0],
-                "last_error": err,
+                "last_error": err, "focus": self.focus(now), "round": self.round_status(now),
                 "login": self.client.login_active(), "db_mb": self.store.size_mb(), **c}
 
     def segment_table(self) -> list[dict]:

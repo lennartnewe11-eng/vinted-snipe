@@ -182,12 +182,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (STATIC / "app.html").read_bytes(), "text/html; charset=utf-8")
         elif u.path == "/api/v3/deals":
             def run():
-                f = {k: g(k) for k in ("max_age_h", "min_profit", "min_roi", "max_buy", "min_conf", "sort")}
+                f = {k: g(k) for k in ("max_age_h", "min_profit", "min_roi", "max_buy", "min_conf", "sort",
+                                       "new_min", "new_limit", "since")}
                 f["roots"] = [r for r in params.get("root", []) if r]
                 f["hide_risky"] = g("hide_risky", "1") in ("1", "true")
                 f["similar_only"] = g("similar_only", "1") in ("1", "true")
+                if g("watch") == "1":          # Seite ist sichtbar: Schwerpunkt neue Inserate
+                    mk.watch()
                 return mk.deals(f, limit=int(g("limit", "120")))
             self._run(run)
+        elif u.path == "/api/v3/deals/round":
+            self._run(mk.round_status)
         elif u.path == "/api/v3/pulse":
             self._run(lambda: {**mk.pulse(), "mode": self.app.mode, "build": self.app.build,
                                "system": self.app.wach.status() if self.app.wach else {}})
@@ -320,11 +325,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("unbekannte Aktion")
             self._run(run)
             return
-        if u.path == "/api/v3/run":
-            for s in mk.segments.values():
-                s.last_poll = min(s.last_poll, time.time() - 300) if s.last_poll else 0
-            mk._wake.set()
-            self._json(200, {"ok": True})
+        if u.path in ("/api/v3/run", "/api/v3/deals/round"):
+            self._body()
+            if self.app.mode != "markt":        # das alte Radar läuft: der Markt-Scanner steht
+                self._json(200, {"active": False, "total": 0, "off": True})
+                return
+            self._run(mk.deal_round)            # sofort die ergiebigsten Bereiche abfragen
             return
         if u.path == "/api/search":
             def run():

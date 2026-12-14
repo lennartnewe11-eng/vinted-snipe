@@ -515,3 +515,131 @@ class FinerScanTest(unittest.TestCase):
         self.assertEqual(eng.query_for(eng.tq["t:e:abc"]).text, "Nike air max 90")
         rows = eng.segment_table()
         self.assertTrue(any(r["kind"] == "wert" for r in rows))
+
+
+def wait_idle(eng, timeout=5.0):
+    t0 = time.time()
+    while eng.inflight and time.time() - t0 < timeout:
+        time.sleep(0.01)
+
+
+class DealFeedTest(unittest.TestCase):
+    """Deals-Seite: neue Deals oben, Deal-Runde für den Knopf, Schwerpunkt neue Inserate bei offener Seite."""
+
+    def engine(self):
+        store = MarketStore(":memory:")
+        fake = FakeClient()
+        eng = MarketEngine(store, fake, categories=lambda d: CATS)
+        eng.ensure_segments()
+        return eng, fake, store
+
+    def seen_ago(self, store, item_id, seconds):
+        with store.lock:
+            store._db.execute("UPDATE items SET first_seen = ? WHERE id = ?", (time.time() - seconds, item_id))
+
+    def test_fresh_deals_on_top_newest_first_and_never_twice(self):
+        eng, fake, store = self.engine()
+        seg = eng.segments["1242"]
+        base = [L(1000 + i, 85 + i % 10) for i in range(40)] + [L(2000 + i, 48, "Nike Air Force 1") for i in range(40)]
+        fake.lists["1242"] = base
+        eng.poll_segment(seg)
+        eng.rebuild_index()
+        old, mid, new = L(3001, 45, "Nike Dunk Low Panda 43"), L(3002, 44, "Nike Dunk Low Panda 41"), \
+            L(3003, 46, "Nike Dunk Low Panda 42")
+        fake.lists["1242"] = [new, mid, old] + base
+        seg.last_poll = 0
+        eng.poll_segment(seg)
+        self.seen_ago(store, 3001, 40 * 60)       # vor 40 Min. gefunden
+        self.seen_ago(store, 3002, 5 * 60)
+        self.seen_ago(store, 3003, 60)
+        f = {"max_age_h": 24, "new_min": 15, "new_limit": 12, "since": time.time() - 120}
+        res = eng.deals(f)
+        self.assertEqual([d["id"] for d in res["fresh"]], [3003, 3002])     # neueste zuerst
+        self.assertEqual((res["n_fresh"], res["n_since"]), (2, 1))
+        ids = [d["id"] for d in res["items"]]
+        self.assertIn(3001, ids)
+        self.assertNotIn(3002, ids)                                           # nicht doppelt
+        self.assertNotIn(3003, ids)
+        # nur Platz für einen: der zweite neue landet unten bei allen Deals statt zu verschwinden
+        res = eng.deals({**f, "new_limit": 1})
+        self.assertEqual([d["id"] for d in res["fresh"]], [3003])
+        self.assertEqual(res["n_fresh"], 2)
+        self.assertIn(3002, [d["id"] for d in res["items"]])
+        # ohne new_min wie bisher
+        res = eng.deals({"max_age_h": 24})
+        self.assertEqual(res["fresh"], [])
+        self.assertTrue({3001, 3002, 3003} <= {d["id"] for d in res["items"]})
+
+    def test_deal_round_polls_most_promising_due_areas_first(self):
+        eng, fake, store = self.engine()
+        now = time.time()
+        a, b = eng.segments["1242"], eng.segments["3002"]
+        fake.lists["1242"] = [L(4000 + i, 50) for i in range(5)]
+        fake.lists["3002"] = [L(5000 + i, 50, "PlayStation 5", "Sony") for i in range(3)]
+        a.last_poll, a.rate, a.vpi = now - 600, 10.0, 0.5
+        b.last_poll, b.rate, b.vpi = now - 600, 10.0, 0.05
+        r = eng.deal_round(n=1, now=now)
+        self.assertEqual((r["active"], r["total"], r["done"]), (True, 1, 0))
+        self.assertEqual(eng.round["ids"], ["1242"])                 # dort ist mehr Gewinn zu erwarten
+        self.assertEqual(eng.deal_round(n=1, now=now)["total"], 1)   # zweiter Klick: dieselbe Runde
+        self.assertTrue(eng._round_step(now, 30, 30))                 # Tempo ausgeschöpft: wartet …
+        self.assertEqual(eng.round["sent"], [])
+        self.assertTrue(eng._round_step(now, 0, 30))                  # … dann vor allem anderen
+        wait_idle(eng)
+        self.assertEqual((eng.round["done"], eng.round["new"]), (1, 5))
+        self.assertFalse(eng._round_step(time.time(), 0, 30))         # fertig
+        st = eng.round_status()
+        self.assertFalse(st["active"])
+        self.assertIsNotNone(st["ended"])
+        # gleich noch einmal: 1242 wurde gerade abgefragt (Vinted hat dort noch nichts Neues)
+        eng.deal_round(n=5)
+        self.assertEqual(eng.round["ids"], ["3002"])
+        eng._round_step(time.time(), 0, 30)
+        wait_idle(eng)
+        self.assertFalse(eng._round_step(time.time(), 0, 30))
+        self.assertEqual(eng.round["new"], 3)
+        # nichts fällig -> keine Runde
+        r = eng.deal_round(n=5)
+        self.assertEqual((r["active"], r["total"]), (False, 0))
+
+    def test_deal_round_skips_left_out_areas_and_ends_after_time_limit(self):
+        eng, fake, store = self.engine()
+        now = time.time()
+        for s in eng.segments.values():
+            s.last_poll, s.rate, s.vpi = now - 600, 10.0, 0.3
+        eng.update_config({"skip_segments": ["1242"]})
+        eng.deal_round(n=5, now=now)
+        self.assertEqual(eng.round["ids"], ["3002"])
+        eng.round["started"] = now - 200                              # hängt: nach 90 s ist Schluss
+        self.assertFalse(eng._round_step(now, 0, 30))
+        self.assertFalse(eng.round_status()["active"])
+
+    def test_open_deals_page_shifts_tempo_to_new_listings(self):
+        eng, fake, store = self.engine()
+        now = time.time()
+        self.assertFalse(eng.focus(now))
+        eng.watch(now)
+        self.assertTrue(eng.focus(now + 60))
+        self.assertFalse(eng.focus(now + 80))            # Seite zu: nach gut einer Minute wieder normal
+        eng.update_config({"deal_focus": "false"})
+        self.assertIs(eng.config["deal_focus"], False)
+        self.assertFalse(eng.focus(now + 10))
+        eng.update_config({"deal_focus": True})
+        self.assertTrue(eng.focus(now + 10))
+        p = eng.pulse()
+        self.assertTrue(p["focus"])
+        self.assertEqual(p["round"], {"active": False})
+        # Nachprüfungen: normal 30 % von 30 Anfragen/Min. = 9, bei offener Deals-Seite die Hälfte
+        calls = []
+        eng._submit = lambda key, fn, *a: calls.append(key) or True
+        eng.verify = [1]
+        eng.watching_until = 0
+        eng.checks_done = [time.time() - 5] * 6
+        eng.budget_now = 30
+        eng._tick()
+        self.assertIn("check", calls)
+        calls.clear()
+        eng.watch()
+        eng._tick()
+        self.assertNotIn("check", calls)
+        self.assertTrue(any(k.startswith("seg:") for k in calls))     # das Tempo geht an neue Inserate

@@ -95,6 +95,31 @@ Produkt, Zubehör, Fake, Tippfehler). Doppelt eingestellte Inserate erscheinen n
 auf Vinted nachgeprüft (✓ geprüft). Filter: Zeitraum, Gewinn ab, Kaufpreis bis, Rendite ab,
 Sicherheit, Bereich.
 
+**Neue Deals oben, live.** Ganz oben steht **„Neu reingekommen“**: die Deals, die der Scanner in
+den letzten 15 Minuten gefunden hat, die neuesten zuerst. Es sind bis zu 12; was nicht mehr
+hineinpasst, steht darunter bei „Alle Deals“. Daneben steht, wie viele es in den 15 Minuten waren,
+z. B. „30 in den letzten 15 Min. (≈ 2 pro Minute)“. So siehst du, wie stark deine Filter das Tempo
+bremsen: Mit „Sicherheit: alle“ oder „Gewinn ab 5 €“ kommen deutlich mehr dazu, aber auch mehr
+unsichere. Solange die Seite sichtbar ist, lädt sie alle
+30 Sekunden nach, ohne dass du etwas tun musst. Neue Karten kommen mit blauem Rahmen dazu, die
+übrigen bleiben stehen. Bist du gerade weiter unten, meldet ein Hinweis „＋ 3 neue Deals ↑“. Im
+Hintergrund lädt die Seite alle 5 Minuten und zeigt die Zahl neuer Deals im Tab-Titel, z. B.
+„(3) Vinted Snipe · Markt“.
+
+**↻ Neue Deals suchen** fragt sofort die 10 Bereiche ab, in denen gerade am meisten Gewinn zu
+erwarten ist und in denen Vinted seit der letzten Abfrage Neues hat, vor allem anderen, aber im
+normalen Tempo. Ein Balken zeigt den Fortschritt, danach steht da z. B. „✓ 10 Bereiche abgefragt ·
+740 neue Inserate · 3 neue Deals“. Vinted erneuert die Ergebnisse eines Bereichs nur etwa alle
+2 Minuten, ein zweiter Klick direkt danach bringt deshalb wenig.
+
+**Schwerpunkt neue Inserate.** Solange die Deals-Seite sichtbar offen ist, gibt der Scanner mehr
+Anfragen für neue Inserate aus: Nachprüfungen und gezielte Börsen-Abfragen bekommen die Hälfte,
+tiefe Abrufe ein Drittel ihres üblichen Anteils. In einer 20-minütigen Messung im Wechsel kamen so
+gut 60 % mehr neue Inserate pro Minute herein (rund 900 statt 560), dafür gab es gut ein Drittel
+weniger Nachprüfungen. Ist die Seite zu oder im Hintergrund, läuft nach gut einer Minute alles
+wieder normal. Abschalten unter Einstellungen → „Schwerpunkt bei offener
+Deals-Seite“.
+
 **Markt.** Was die gesammelten Daten zeigen: die zuletzt erkannten Verkäufe mit Link zum Inserat,
 wie gut Verkäufe erfasst werden, neue Inserate und erkannte Verkäufe pro Stunde,
 **Treffsicherheit der Schätzung** (jeder erkannte Verkauf wird geschätzt, ohne ihn selbst zu kennen,
