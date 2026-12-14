@@ -684,3 +684,95 @@ class DealAreaTest(unittest.TestCase):
         segs = [k for k in calls if k.startswith("seg:")]
         self.assertEqual(segs[0], "seg:1242")              # gewählter Bereich zuerst …
         self.assertIn("seg:3002", segs)                    # … übriges Tempo wie sonst
+
+
+class CoverageTest(unittest.TestCase):
+    """Auch Kleidung, Taschen & Co. finden Vergleiche: andere Sprachen, dieselbe Marke im ganzen Bereich,
+    kleine Marken gemeinsam – und der gelernte Verkaufspreis hängt nicht an zu billigen Blitzverkäufen."""
+    ROOTS = {2051: "Herren › Kleidung", 2052: "Herren › Kleidung", 2053: "Herren › Kleidung"}
+
+    @staticmethod
+    def filler(brand, cat, start, n=30):
+        """Andere Artikel derselben Gruppe – sonst ist jedes Wort „in fast allen Titeln“ und zählt nicht."""
+        kinds = ["Mütze Wolle", "Gürtel Leder", "Schal kariert", "Socken Set", "Hemd Oxford", "Shorts Chino"]
+        return [(start + i, brand, cat, "Sehr gut", f"{kinds[i % 6]} {i}", 15 + i % 7) for i in range(n)]
+
+    def test_same_garment_in_other_languages_matches(self):
+        self.assertEqual(title_tokens("Maglione Ralph Lauren", "Ralph Lauren", canon=True), ["pullover"])
+        self.assertEqual(title_tokens("Pull Ralph Lauren taille M noir", "Ralph Lauren"), ["pull"])  # Börse wie bisher
+        tommy = brand_key("Tommy Hilfiger")
+        words = ["maglione lana", "pull laine", "trui wol", "jersey lana", "Pullover Wolle"]
+        rows = [(i, tommy, 2051, "Sehr gut", f"{words[i % 5]} {i}", 40 + i % 6) for i in range(30)]
+        idx = MarketIndex(self.ROOTS).build(rows + self.filler(tommy, 2051, 500, 60), [], [], time.time())
+        v = idx.value("Tommy Hilfiger Pullover", "Tommy Hilfiger", 2051, "Gut")
+        self.assertEqual(v.method, "ähnlich")
+        self.assertGreater(v.n, 5)                      # nicht nur die deutschen Titel
+        self.assertTrue(30 <= v.median <= 40)           # Angebote um 42 € × übliches Verhältnis zum Verkaufspreis
+
+    def test_brand_compared_across_the_whole_area(self):
+        rows = [(i, "carhartt", 2052, "Sehr gut", f"Carhartt Detroit Jacket {i}", 90 + i % 8) for i in range(20)]
+        rows += [(100, "carhartt", 2051, "Sehr gut", "Carhartt Beanie", 20)] + self.filler("carhartt", 2052, 500)
+        idx = MarketIndex(self.ROOTS).build(rows, [], [], time.time())
+        v = idx.value("Carhartt Detroit Jacket braun", "Carhartt", 2051, "Gut")
+        self.assertEqual((v.method, v.group), ("ähnlich", "br"))
+        self.assertIn("Herren › Kleidung", v.level)
+        self.assertGreater(v.median, 70)
+
+    def test_small_brands_share_a_pool_but_big_brands_do_not(self):
+        rows = [(i, f"marke{i}", 2053, "Sehr gut", f"Veste cuir moto {i}", 60 + i % 9) for i in range(24)]
+        rows += [(200 + i, "zara", 2053, "Sehr gut", f"Zara T-Shirt basic {i}", 8 + i % 3) for i in range(15)]
+        idx = MarketIndex(self.ROOTS).build(rows + self.filler("", 2053, 500, 60), [], [], time.time())
+        small = idx.value("Lederjacke Veste cuir", "Kleinmarke", 2053, "Gut")
+        self.assertEqual((small.method, small.group), ("ähnlich", "tail"))
+        self.assertIn("kleine Marke", small.flags)
+        self.assertGreater(small.median, 45)
+        nobrand = idx.value("Veste cuir moto noire", "", 2053, "Gut")
+        self.assertEqual((nobrand.method, nobrand.group), ("ähnlich", "tail"))  # ohne Marke: mit kleinen Marken
+        # Zara ist hier eine große Marke: eine Zara-Lederjacke wird nicht mit fremden kleinen Marken bewertet
+        zara = idx.value("Zara Veste cuir", "Zara", 2053, "Gut")
+        self.assertNotEqual(zara.method, "ähnlich")
+        # die Sammelgruppe zählt weniger als ein Vergleich innerhalb der Marke
+        same = MarketIndex(self.ROOTS).build(
+            [(i, "schott", 2053, "Sehr gut", f"Veste cuir moto {i}", 60 + i % 9) for i in range(24)]
+            + self.filler("schott", 2053, 500, 60), [], [], time.time())
+        own = same.value("Schott Veste cuir", "Schott", 2053, "Gut")
+        self.assertEqual(own.group, "bc")
+        self.assertLess(small.conf, own.conf)
+
+    def test_sale_ratio_ignores_quick_underpriced_sales(self):
+        rows = [(i, "nike", 2051, "Sehr gut", f"Nike Tech Fleece Hoodie {i}", 100) for i in range(40)]
+        rows += self.filler("nike", 2051, 500, 80)
+
+        def sales(hours, price, n=40):
+            return [{"id": 900 + i, "brand_key": "nike", "cat": 2051, "cond": "Sehr gut", "ts": time.time(),
+                     "title": "Nike Tech Fleece Hoodie", "price": price, "hours": hours} for i in range(n)]
+        quick = MarketIndex(self.ROOTS).build(rows, sales(0.3, 50), [], time.time())
+        self.assertAlmostEqual(quick.ratio_all, 0.85, places=2)      # Blitzverkäufe: kein Marktpreis
+        slow = MarketIndex(self.ROOTS).build(rows, sales(30, 70), [], time.time())
+        self.assertAlmostEqual(slow.ratio_all, 0.70, places=2)
+        few = MarketIndex(self.ROOTS).build(rows, sales(30, 70, 10), [], time.time())
+        self.assertTrue(0.70 < few.ratio_all < 0.85)                 # wenige: Startwert zählt mit
+
+
+class AutoProfitTest(unittest.TestCase):
+    def test_auto_threshold_lets_cheap_high_return_deals_through(self):
+        eng = MarketEngine(MarketStore(":memory:"), FakeClient(), categories=lambda d: CATS)
+        eng.ensure_segments()
+        rows = []
+        for i, (price, profit) in enumerate([(8, 6), (40, 6), (60, 12), (8, 3)]):
+            rows.append({"id": i, "status": "aktiv", "basis": json.dumps({"method": "ähnlich", "conf": 0.5}),
+                         "title": f"Artikel {i}", "price": price, "fee": 1, "brand_key": "", "profit": profit,
+                         "seg": "1242", "cat": 1242, "first_seen": time.time(), "size": "", "brand": ""})
+        got = {d["id"] for d in eng._deal_dicts(rows, {"auto_profit": True}, time.time(), set())}
+        self.assertEqual(got, {0, 2})   # 6 € auf 8 € = Rendite > 30 %; 6 € auf 40 € nicht; 12 € immer
+
+    def test_overdue_quiet_areas_get_more_urgent(self):
+        eng = MarketEngine(MarketStore(":memory:"), FakeClient(), categories=lambda d: CATS)
+        eng.ensure_segments()
+        s = eng.segments["3002"]
+        s.rate, s.vpi, s.polls = 0.5, 0.0, 50
+        now = time.time()
+        s.last_poll = now - 1.5 * s.max_idle()
+        a = s.expected_gain(now, 1000)
+        s.last_poll = now - 3 * s.max_idle()
+        self.assertGreater(s.expected_gain(now, 1000), a)

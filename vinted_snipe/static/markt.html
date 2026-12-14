@@ -224,7 +224,10 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
         <option value="roi">Höchste Rendite</option>
         <option value="new">Neueste</option>
       </select></label>
-      <label class="f">Gewinn ab <input type="number" id="minProfit" value="10" min="0" step="5"> €</label>
+      <label class="f" title="Automatisch: ab 10 € Gewinn – oder ab 5 €, wenn das mindestens 30 % auf den Kaufpreis sind. So kommen auch in günstigen Bereichen (Kleidung, Taschen, Home) regelmäßig Deals.">Gewinn ab <select id="minProfit">
+        <option value="auto" selected>automatisch</option><option value="3">3 €</option><option value="5">5 €</option>
+        <option value="10">10 €</option><option value="20">20 €</option><option value="50">50 €</option>
+      </select></label>
       <label class="f">Kaufpreis bis <input type="number" id="maxBuy" placeholder="egal" min="0" step="10"> €</label>
       <label class="f">Rendite ab <input type="number" id="minRoi" placeholder="egal" min="0" step="10"> %</label>
       <label class="f">Sicherheit <select id="minConf">

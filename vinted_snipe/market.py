@@ -89,6 +89,8 @@ FOCUS = {"check": 0.5, "deep": 0.34, "ticker": 0.5}
 
 REFRESH = 120.0              # Vinted liefert pro Abfrage nur etwa alle 2 Min. Neues
 MAX_IDLE = 3600.0            # jeder Bereich spätestens stündlich
+AUTO_MIN_PROFIT = 5.0        # „Gewinn ab: automatisch“: ab 10 € – oder ab 5 € bei mindestens …
+AUTO_MIN_ROI = 0.30          # … 30 % Rendite
 SAMPLE_AGES_H = (6, 24, 72, 168)
 DEEP_PAGES = 3               # tiefer Abruf: so viele Seiten (je 96 Inserate)
 DEEP_SHIFT = 150             # so viele neue Inserate dürfen zwischen zwei tiefen Abrufen dazukommen
@@ -151,7 +153,10 @@ class Segment:
             return -1.0                                   # Vinted hat noch nichts Neues
         new = min(PER_PAGE, self.rate * dt / 60)
         bonus = 1.2 * math.sqrt(math.log(total_polls + 2) / (self.polls + 1))   # erst einmal ausprobieren
-        stale = 5.0 if dt > self.max_idle() else 0.0      # Marktdaten nicht veralten lassen
+        # Marktdaten nicht veralten lassen: je länger überfällig, desto dringender – sonst kommen ruhige
+        # Bereiche (Sport, Home …) nie dran, sammeln keine Vergleiche und finden deshalb nie Deals
+        idle = self.max_idle()
+        stale = 5.0 + 5.0 * min(3.0, (dt - idle) / idle) if dt > idle else 0.0
         return new * self.vpi + bonus + stale
 
 
@@ -939,6 +944,8 @@ class MarketEngine:
                 continue
             if f.get("min_roi") and roi * 100 < float(f["min_roi"]):
                 continue
+            if f.get("auto_profit") and (r["profit"] or 0) < 10 and roi < AUTO_MIN_ROI:
+                continue
             if f.get("min_conf") and (basis.get("conf") or 0) < float(f["min_conf"]):
                 continue
             if f.get("hide_risky", True) and any(x in (basis.get("flags") or []) for x in
@@ -968,7 +975,11 @@ class MarketEngine:
         alle im Zeitraum, n_since die seit dem Zeitpunkt since (z. B. dem Start einer Deal-Runde)."""
         now = time.time()
         max_age_h = float(f.get("max_age_h") or 24)
-        min_profit = float(f.get("min_profit") or 0)
+        # „auto“: ab 10 € Gewinn oder ab 5 €, wenn das mindestens 30 % Rendite sind (günstige Bereiche)
+        auto = str(f.get("min_profit") or "").strip().lower() == "auto"
+        if auto:
+            f = {**f, "auto_profit": True}
+        min_profit = AUTO_MIN_PROFIT if auto else float(f.get("min_profit") or 0)
         new_min = min(180.0, max(0.0, float(f.get("new_min") or 0)))
         new_limit = max(0, int(f.get("new_limit") or 12))
         since = float(f.get("since") or 0)

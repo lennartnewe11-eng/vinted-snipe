@@ -79,6 +79,16 @@ sich nur die Oberfläche des Dienstes, mit einem Hinweis auf die andere Programm
   weniger, mehrfach eingestellte Inserate nur einmal, Ausreißer gar nicht. Als Wiederverkaufswert
   gilt das 40-%-Quantil, also bewusst vorsichtig. Konsole, Controller und Hülle derselben Marke
   bewerten sich so nicht mehr gegenseitig.
+* **Andere Sprachen:** Vinted ist europaweit. „Maglione“, „pull“, „trui“ und „Pullover“ zählen als
+  dasselbe Wort, ebenso Tasche/sac/borsa/tas, Stiefel/bottes/stivali, Jacke/veste/giacca und rund
+  30 weitere Warenarten.
+* **Wenn es in Marke + Kategorie zu wenig ähnliche gibt**, sucht das Tool weiter: zuerst dieselbe
+  Marke im ganzen Hauptbereich (eine Carhartt-Jacke unter „Jacken“ wird dann z. B. mit Carhartt-Jacken
+  aus ganz „Herren › Kleidung“ verglichen; die Karte zeigt „… ähnliche Inserate in Herren ›
+  Kleidung“). Bei **kleinen Marken** (unter 10 Inseraten in der Kategorie) und Artikeln **ohne Marke**
+  dann mit anderen kleinen Marken und markenlosen Artikeln derselben Kategorie. Solche Deals tragen
+  den Hinweis „kleine Marke“ und zählen mit etwas weniger Sicherheit. Große Marken werden nie mit
+  fremden kleinen Marken bewertet – eine Zara-Jacke ist kein Maßstab für eine No-Name-Jacke.
 * Gibt es keine ähnlichen Inserate, schätzt das Tool nur **grob** nach Marke und Kategorie. Solche
   Deals sind standardmäßig ausgeblendet (Filter „Nur mit ähnlichen Inseraten verglichen“).
 * **Verkaufschance** (Anteil, der binnen einer Woche verkauft wird) und **Sicherheit** (wie viele
@@ -94,6 +104,11 @@ Schnäppchen liegen meist 20–50 % darunter, bei 80 % darunter stimmt fast imme
 Produkt, Zubehör, Fake, Tippfehler). Doppelt eingestellte Inserate erscheinen nur einmal. Die obersten Deals werden vor dem Anzeigen
 auf Vinted nachgeprüft (✓ geprüft). Filter: Zeitraum, Gewinn ab, Kaufpreis bis, Rendite ab,
 Sicherheit, Bereich.
+
+**Gewinn ab: automatisch** (Standard): ab 10 € Gewinn – oder schon ab 5 €, wenn das mindestens 30 %
+auf den Kaufpreis sind. In günstigen Bereichen (Kleidung, Taschen, Home; die Hälfte der Teile kostet
+dort unter 25 €) bleiben selten 10 € übrig; ein Pullover für 12 €, der sich für 25 € verkauft, ist
+trotzdem ein guter Deal. Feste Schwellen (3, 5, 10, 20, 50 €) lassen sich weiter wählen.
 
 **Neue Deals oben, live.** Ganz oben steht **„Neu reingekommen“**: die Deals, die der Scanner in
 den letzten 15 Minuten gefunden hat, die neuesten zuerst. Es sind bis zu 12; was nicht mehr
@@ -153,7 +168,9 @@ Internetverbindung.
   deshalb unmöglich.
 * Der Scanner lernt je Bereich, wie viel Gewinn ein Abruf bringt, und fragt ergiebige Bereiche öfter
   ab (mit einer Seite mehr, wenn dort alles neu ist). Neue Bereiche bekommen erst einmal eine Chance,
-  und jeder kommt mindestens stündlich dran, damit die Marktdaten vollständig bleiben.
+  und jeder soll mindestens stündlich drankommen, damit die Marktdaten vollständig bleiben. Je
+  länger ein Bereich überfällig ist, desto dringender wird er – sonst kämen ruhige Bereiche (Sport,
+  Home, Hobby) kaum dran, sammelten keine Vergleiche und fänden deshalb auch keine Deals.
 * Bremst Vinted, pausiert der Scanner und senkt das Tempo von selbst.
 * **Feiner werden:** Vinted nennt in der Liste nicht die Kategorie eines Inserats, sie kommt vom
   abgefragten Bereich. Belebte Bereiche teilt der Scanner deshalb von selbst in ihre
@@ -191,7 +208,10 @@ Internetverbindung.
 * **Angebot vs. Verkauf:** Solange es wenige Verkäufe gibt, schätzt das Tool aus Angebotspreisen und
   rechnet sie mit dem gelernten Verhältnis Verkaufspreis : Angebotspreis herunter (anfangs 85 %).
   Gelernt wird das Verhältnis, indem jeder Verkauf mit den Angebotspreisen ähnlicher Inserate
-  verglichen wird.
+  verglichen wird – aber nur Verkäufe, die **mindestens 2 Stunden** online waren. Was in Minuten
+  weggeht, war meist zu billig eingestellt (im Test im Mittel 36 % unter den Vergleichen). Daraus
+  gelernt, hielt das Tool jedes Angebot für überteuert und fand in günstigen Bereichen praktisch nie
+  einen Deal. Bis es 40 solcher Verkäufe gibt, zählt der Startwert 85 % mit.
 * **Preisvorschläge:** Nach dem Verkauf zeigt die Inseratsseite den zuletzt angezeigten Preis, nicht
   den bezahlten. Viele Artikel gehen aber über Preisvorschläge darunter weg (Vinted erlaubt bis
   40 % weniger). Laut einer Auswertung von 198.697 Vinted-Einzelverkäufen ([Bleam, 21.8.–20.10.2026](https://bleam.app/en/blog/vinted/etude-negociation-vinted-2026))

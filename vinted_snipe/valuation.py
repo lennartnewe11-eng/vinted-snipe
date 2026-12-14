@@ -121,6 +121,44 @@ STOP = {
     "navy", "rosa", "pink", "rose", "gelb", "yellow", "jaune", "giallo", "lila", "purple", "violet",
 }
 
+# Gleiche Warenart in verschiedenen Sprachen (Vinted ist europaweit): „maglione“, „pull“ und „trui“
+# sind alle ein Pullover. Für den Titelvergleich werden sie auf ein Wort gebracht – sonst finden
+# Kleidung, Taschen, Schuhe & Co. kaum vergleichbare Inserate.
+_CANON_GROUPS = {
+    "pullover": "pullover pulli maglione maglia pull trui jersey jumper sueter strickpullover knit strick",
+    "sweatshirt": "sweatshirt sweat hoodie kapuzenpullover felpa sudadera capuche crewneck",
+    "jacke": "jacke jacket veste giacca giubbotto chaqueta kurtka blouson windbreaker",
+    "mantel": "mantel coat manteau cappotto abrigo parka trenchcoat trench",
+    "daune": "daunenjacke doudoune piumino pufferjacke puffer plumifero steppjacke",
+    "hose": "hose pants trousers pantalon pantaloni broek pantalones spodnie jogginghose jogger joggers",
+    "jeans": "jeans jean denim spijkerbroek vaqueros",
+    "tshirt": "tshirt maglietta camiseta tee shirts",
+    "hemd": "hemd chemise camicia overhemd camisa",
+    "kleid": "kleid dress robe vestito abito jurk vestido sukienka",
+    "rock": "rock skirt jupe gonna rok falda",
+    "schuhe": "schuhe shoes chaussures scarpe schoenen zapatos buty",
+    "sneaker": "sneaker sneakers baskets basket turnschuhe zapatillas trainers",
+    "stiefel": "stiefel boots bottes stivali laarzen botas stiefeletten bottines stivaletti enkellaarzen",
+    "tasche": "tasche bag sac borsa tas bolso torebka handtasche sacoche handbag borsetta",
+    "rucksack": "rucksack backpack zaino rugzak mochila plecak",
+    "geldborse": "geldborse portemonnaie portmonee portefeuille portafoglio wallet cartera portemonnee geldbeutel",
+    "mutze": "mutze beanie bonnet berretto muts gorro",
+    "cap": "cap kappe casquette cappellino gorra",
+    "gurtel": "gurtel belt ceinture cintura riem cinturon",
+    "schal": "schal scarf echarpe sciarpa sjaal bufanda",
+    "uhr": "uhr watch montre orologio horloge reloj armbanduhr",
+    "sonnenbrille": "sonnenbrille sunglasses lunettes occhiali zonnebril gafas",
+    "lampe": "lampe lamp lampada lampara leuchte tischleuchte",
+    "spiel": "spiel game jeu gioco juego spel",
+    "konsole": "konsole console consola",
+    "controller": "controller manette joystick gamepad",
+    "fahrrad": "fahrrad bike velo bici bicicletta fiets bicicleta",
+    "kinderwagen": "kinderwagen poussette passeggino buggy cochecito carrozzina",
+    "buch": "buch book livre libro boek",
+    "kopfhorer": "kopfhorer headphones casque cuffie koptelefoon auriculares earbuds ecouteurs",
+}
+CANON = {w: k for k, ws in _CANON_GROUPS.items() for w in ws.split()}
+
 CONDITION_GROUP = {
     "neu mit etikett": "neu", "neu ohne etikett": "neu", "neu": "neu",
     "sehr gut": "sehr gut", "gut": "gebraucht", "zufriedenstellend": "gebraucht",
@@ -147,9 +185,10 @@ def buyer_fee(price: float) -> float:
     return round(0.70 + 0.05 * price, 2)
 
 
-def title_tokens(title: str, brand: str = "") -> list[str]:
+def title_tokens(title: str, brand: str = "", canon: bool = False) -> list[str]:
     """Modellwörter aus dem Titel. Zahlen zählen mit dem Wort davor: „PlayStation 4“ → „playstation4“,
-    „iPhone 13“, „Air Max 90“, „Switch 2“ – sonst wären PS4 und PS5 dasselbe."""
+    „iPhone 13“, „Air Max 90“, „Switch 2“ – sonst wären PS4 und PS5 dasselbe.
+    canon: Warenarten aus anderen Sprachen auf ein Wort bringen („maglione“ → „pullover“)."""
     bwords = set(normalize(brand or "").split())
     words = re.findall(r"[a-z0-9]+", normalize(title or ""))
     out = []
@@ -163,6 +202,8 @@ def title_tokens(title: str, brand: str = "") -> list[str]:
             continue
         if len(w) < 3 or w in STOP or w in bwords:
             continue
+        if canon:
+            w = CANON.get(w, w)
         if w not in out:
             out.append(w)
     return out[:10]
@@ -201,6 +242,14 @@ IDF_CAP = 3.0         # höchstes Gewicht eines Titelworts
 UNKNOWN_W = 1.5       # Gewicht eines Worts, das in der Vergleichsgruppe nie vorkommt
 INFO_FULL = 3.0       # so viel Aussagekraft (Wortgewichte) braucht ein Titel für volle Sicherheit
 MIN_EFF = 4.0         # so viele (gewichtete) Vergleiche braucht eine Schätzung aus ähnlichen Inseraten
+SLOW_H = 2.0          # Verkäufe ab so vielen Stunden zeigen den Marktpreis (schnellere waren meist zu billig)
+RATIO_PRIOR = 0.85    # Verkaufs- zu Angebotspreis, solange es kaum Daten gibt
+RATIO_N = 40          # ab so vielen Verkäufen zählt nur noch das Gelernte
+RARE = 10             # Marken mit weniger Inseraten in einer Kategorie gelten dort als „kleine Marke“
+# Wo gesucht wird, wenn die genaue Gruppe (Marke + Kategorie) zu wenig ähnliche Inserate hat:
+# dieselbe Marke im ganzen Hauptbereich (z. B. Nike in „Herren › Kleidung“), dann – nur für kleine
+# Marken und Inserate ohne Marke – andere kleine Marken und markenlose Artikel derselben Kategorie.
+KIND_CONF = {"bc": 1.0, "br": 0.85, "tail": 0.7}
 
 
 @dataclass
@@ -218,6 +267,7 @@ class Valuation:
     p_sell: float = 0.35        # Chance, innerhalb einer Woche zu verkaufen
     p_fast: float = 0.0         # Anteil der Verkäufe innerhalb von 24 Std.
     conf: float = 0.0           # 0..1, wie belastbar die Schätzung ist
+    group: str = ""             # "bc" Marke + Kategorie, "br" Marke im Hauptbereich, "tail" kleine Marken
     flags: list[str] = field(default_factory=list)
     comps: list[dict] = field(default_factory=list)   # Beispiele der Vergleiche (für die Anzeige)
 
@@ -243,7 +293,10 @@ class MarketIndex:
         self.d_cond: list[str] = []
         self.d_title: list[str] = []
         self.d_dup = array("q")
-        self.d_norm = array("d")
+        self.d_norm = array("d")        # Titel-Vektorlänge in der Gruppe Marke + Kategorie
+        self.d_norm_r = array("d")      # … in der Gruppe Marke + Hauptbereich
+        self.d_norm_t = array("d")      # … in der Gruppe kleine Marken + Kategorie (0 = nicht drin)
+        self.brand_cat: dict[tuple, int] = {}
         self.d_hours: dict[int, float] = {}
         self.gid: dict[tuple, int] = {}
         self.gsize: list[int] = []
@@ -254,7 +307,7 @@ class MarketIndex:
         self.fast: dict[tuple, list[int]] = {}
         self.sell_obs: dict[tuple, list[int]] = {}    # [verkauft, geprüft] aus Nachprüfungen
         self.ratio: dict[str, float] = {}             # Verkaufs- zu Angebotspreis je Hauptbereich
-        self.ratio_all = 0.85
+        self.ratio_all = RATIO_PRIOR
         self.accuracy: dict = {}
         self.built = 0.0
         self.n_asks = 0
@@ -272,14 +325,30 @@ class MarketIndex:
         return keys
 
     # ---------- Aufbau ----------
-    def _add_doc(self, did, b, cat, cond, title, price, sale, hours, tmp_tokens, gone=False) -> None:
-        g = self.gid.get((b, cat))
+    def _group(self, key: tuple) -> int:
+        g = self.gid.get(key)
         if g is None:
-            g = self.gid[(b, cat)] = len(self.gsize)
+            g = self.gid[key] = len(self.gsize)
             self.gsize.append(0)
         self.gsize[g] += 1
+        return g
+
+    def group_of(self, kind: str, b: str, cat):
+        """Gruppen-Nummer: "bc" Marke + Kategorie, "br" Marke + Hauptbereich, "tail" kleine Marken + Kategorie."""
+        if kind == "bc":
+            return self.gid.get((b, cat))
+        if kind == "br":
+            return self.gid.get((b, ("R", self.root(cat)))) if b else None
+        if not b or self.brand_cat.get((b, cat), 0) < RARE:
+            return self.gid.get(("~", cat))
+        return None
+
+    def _add_doc(self, did, b, cat, cond, title, price, sale, hours, tmp_tokens, gone=False) -> None:
+        g = self._group((b, cat))
+        gr = self._group((b, ("R", self.root(cat)))) if b else -1
+        gt = self._group(("~", cat)) if (not b or self.brand_cat.get((b, cat), 0) < RARE) else -1
         i = len(self.d_id)
-        toks = title_tokens(title, b)
+        toks = title_tokens(title, b, canon=True)
         self.d_id.append(did or 0)
         self.d_price.append(float(price))
         self.d_sale.append(1 if sale else 0)
@@ -293,7 +362,11 @@ class MarketIndex:
             self.d_hours[i] = hours or 0.0
         for t in toks:
             self.post.setdefault((g, t), []).append(i)
-        tmp_tokens.append((g, toks))
+            if gr >= 0:
+                self.post.setdefault((gr, t), []).append(i)
+            if gt >= 0:
+                self.post.setdefault((gt, t), []).append(i)
+        tmp_tokens.append((g, gr, gt, toks))
 
     def _idf(self, g: int, t: str) -> float:
         p = self.post.get((g, t))
@@ -307,7 +380,16 @@ class MarketIndex:
         """asks: (id, brand_key, cat, cond, title, price) – neueste zuerst; sales: dicts."""
         sales = sorted(sales, key=lambda s: -(s.get("ts") or 0))
         sale_ids = {s.get("id") for s in sales if s.get("id")}
-        tmp: list[tuple[int, list[str]]] = []
+        tmp: list[tuple[int, int, int, list[str]]] = []
+        # Wie viele Inserate hat jede Marke je Kategorie? (kleine Marken kommen zusätzlich in eine Sammelgruppe)
+        bc: dict[tuple, int] = {}
+        for s in sales:
+            k = (s["brand_key"] or "", s["cat"])
+            bc[k] = bc.get(k, 0) + 1
+        for row in asks:
+            k = (row[1] or "", row[2]) if len(row) >= 6 else (row[0] or "", row[1])
+            bc[k] = bc.get(k, 0) + 1
+        self.brand_cat = bc
         ask: dict[tuple, list[float]] = {}
         sold: dict[tuple, list[float]] = {}
         fast: dict[tuple, list[int]] = {}
@@ -338,16 +420,23 @@ class MarketIndex:
             v.sort()
         # Länge der Titel-Vektoren (für die Ähnlichkeit)
         idf_cache: dict[tuple, float] = {}
-        norms = array("d")
-        for g, toks in tmp:
+
+        def norm(g, toks):
+            if g < 0:
+                return 0.0
             s2 = 0.0
             for t in toks:
                 w = idf_cache.get((g, t))
                 if w is None:
                     w = idf_cache[(g, t)] = self._idf(g, t)
                 s2 += w * w
-            norms.append(math.sqrt(s2))
-        self.d_norm = norms
+            return math.sqrt(s2)
+        norms, norms_r, norms_t = array("d"), array("d"), array("d")
+        for g, gr, gt, toks in tmp:
+            norms.append(norm(g, toks))
+            norms_r.append(norm(gr, toks))
+            norms_t.append(norm(gt, toks))
+        self.d_norm, self.d_norm_r, self.d_norm_t = norms, norms_r, norms_t
         del tmp, idf_cache
         # Wortlisten kompakt speichern (spart rund die Hälfte des Speichers)
         for k, v in self.post.items():
@@ -371,22 +460,35 @@ class MarketIndex:
         return self
 
     def _learn_ratio(self, sales: list[dict]) -> None:
-        """Wie viel unter dem Angebotspreis ähnlicher Inserate wird tatsächlich verkauft?"""
+        """Wie viel unter dem Angebotspreis ähnlicher Inserate wird tatsächlich verkauft?
+
+        Nur Verkäufe nach mindestens SLOW_H Stunden zählen: Was in Minuten weggeht, war meist zu billig
+        eingestellt – damit gelernt, hielte das Tool jedes Angebot für 35 % überteuert und fände in
+        günstigen Bereichen nie einen Deal. Solange es wenige solcher Verkäufe gibt, zählt der Startwert mit."""
         ratios: dict[str, list[float]] = {}
-        for s in sales[:2000]:
+        for s in sales[:3000]:
+            if (s.get("hours") or 0) < SLOW_H:
+                continue
             b = s["brand_key"] or ""
-            nb = self._neighbours(b, s["cat"], title_tokens(s["title"], b), cond_group(s["cond"]),
-                                  exclude=s.get("id"), asks_only=True)
+            toks = title_tokens(s["title"], b, canon=True)
+            nb = []
+            for kind in ("bc", "br", "tail"):
+                nb = self._neighbours(b, s["cat"], toks, cond_group(s["cond"]), exclude=s.get("id"),
+                                      asks_only=True, kind=kind)
+                if len(nb) >= 4:
+                    break
             if len(nb) < 4:
                 continue
-            pairs = sorted((self.d_price[d], w) for d, _, w in nb)
-            ref = wquantile(pairs, 0.5)
+            ref = wquantile(sorted((self.d_price[d], w) for d, _, w in nb), 0.5)
             if ref > 0:
                 ratios.setdefault(self.root(s["cat"]), []).append(s["price"] / ref)
-        all_r = sorted(r for rs in ratios.values() for r in rs)
-        if len(all_r) >= 20:
-            self.ratio_all = max(0.5, min(1.1, all_r[len(all_r) // 2]))
-        self.ratio = {k: max(0.5, min(1.1, sorted(v)[len(v) // 2])) for k, v in ratios.items() if len(v) >= 20}
+
+        def shrink(rs: list[float], prior: float) -> float:
+            med = sorted(rs)[len(rs) // 2] if rs else prior
+            w = min(1.0, len(rs) / RATIO_N)
+            return max(0.5, min(1.1, w * med + (1 - w) * prior))
+        self.ratio_all = shrink([r for rs in ratios.values() for r in rs], RATIO_PRIOR)
+        self.ratio = {k: shrink(v, self.ratio_all) for k, v in ratios.items() if len(v) >= 5}
 
     def backtest(self, sales: list[dict]) -> dict:
         """Treffsicherheit: jeden Verkauf schätzen, ohne ihn selbst zu kennen, und mit dem echten Preis vergleichen."""
@@ -407,11 +509,12 @@ class MarketIndex:
 
     # ---------- Ähnliche Inserate ----------
     def _neighbours(self, b: str, cat, tokens: list[str], cg: str, exclude=None,
-                    asks_only: bool = False) -> list[tuple[int, float, float]]:
+                    asks_only: bool = False, kind: str = "bc") -> list[tuple[int, float, float]]:
         """[(doc, ähnlichkeit, gewicht)], ähnlichste zuerst."""
-        g = self.gid.get((b, cat))
+        g = self.group_of(kind, b, cat)
         if g is None or not tokens:
             return []
+        dnorm = self.d_norm if kind == "bc" else self.d_norm_r if kind == "br" else self.d_norm_t
         n = self.gsize[g]
         qw = [(t, self._idf(g, t)) for t in tokens]
         qnorm = math.sqrt(sum(w * w for _, w in qw))
@@ -427,7 +530,7 @@ class MarketIndex:
                 acc[d] = acc.get(d, 0.0) + w2
         cand = []
         for d, s in acc.items():
-            dn = self.d_norm[d]
+            dn = dnorm[d]
             if not dn:
                 continue
             sim = s / (qnorm * dn)
@@ -469,21 +572,26 @@ class MarketIndex:
         v = Valuation()
         v.p_sell = self.p_sell(b, cat) if p_sell else 0.35
         acc_title = bool(ACCESSORY_RE.search(normalize(title or "")))
-        toks = title_tokens(title, b)
-        nb = self._neighbours(b, cat, toks, cg, exclude=exclude_id)
-        # Wie viel sagt der Titel überhaupt? „Carte Pokémon“ oder „Jacke“ passt zu vielem
-        g = self.gid.get((b, cat))
-        info = math.sqrt(sum(self._idf(g, t) ** 2 for t in toks if (g, t) in self.post)) if g is not None else 0.0
+        toks = title_tokens(title, b, canon=True)
         # Verkaufspreis zählt wie er ist; schnell verschwundene liegen zwischen Angebot und Verkauf
         k_gone = (1 + ratio) / 2
-        pts = [(self.d_price[d] * (1.0 if self.d_sale[d] else k_gone if self.d_gone[d] else ratio), w, d, sim)
-               for d, sim, w in nb]
-        if pts:
-            # Ausreißer weg (falsch eingestellte Preise, Bundles, Zubehör im Hauptartikel …)
-            med = wquantile(sorted((p, w) for p, w, _, _ in pts), 0.5)
-            pts = [x for x in pts if med / 2.5 <= x[0] <= med * 2.5]
-        sw = sum(x[1] for x in pts)
-        n_eff = sw * sw / sum(x[1] ** 2 for x in pts) if pts else 0.0
+        # erst Marke + Kategorie, dann dieselbe Marke im Hauptbereich, dann kleine Marken der Kategorie
+        kind, pts, sw, n_eff = "bc", [], 0.0, 0.0
+        for kind in ("bc", "br", "tail"):
+            nb = self._neighbours(b, cat, toks, cg, exclude=exclude_id, kind=kind)
+            pts = [(self.d_price[d] * (1.0 if self.d_sale[d] else k_gone if self.d_gone[d] else ratio), w, d, sim)
+                   for d, sim, w in nb]
+            if pts:
+                # Ausreißer weg (falsch eingestellte Preise, Bundles, Zubehör im Hauptartikel …)
+                med = wquantile(sorted((p, w) for p, w, _, _ in pts), 0.5)
+                pts = [x for x in pts if med / 2.5 <= x[0] <= med * 2.5]
+            sw = sum(x[1] for x in pts)
+            n_eff = sw * sw / sum(x[1] ** 2 for x in pts) if pts else 0.0
+            if len(pts) >= 4 and n_eff >= MIN_EFF:
+                break
+        # Wie viel sagt der Titel überhaupt? „Carte Pokémon“ oder „Jacke“ passt zu vielem
+        g = self.group_of(kind, b, cat)
+        info = math.sqrt(sum(self._idf(g, t) ** 2 for t in toks if (g, t) in self.post)) if g is not None else 0.0
         if len(pts) >= 4 and n_eff >= MIN_EFF:
             pairs = sorted((p, w) for p, w, _, _ in pts)
             v.method = "ähnlich"
@@ -504,7 +612,10 @@ class MarketIndex:
             hours = [self.d_hours[x[2]] for x in pts if self.d_sale[x[2]]]
             if len(hours) >= 3:
                 v.p_fast = sum(h <= 24 for h in hours) / len(hours)
-            v.level = f"{brand + ' · ' if b else ''}{v.n} ähnliche Inserate"
+            where = {"bc": "", "br": f" in {self.root(cat) or 'diesem Bereich'}",
+                     "tail": " kleiner Marken und ohne Marke"}[kind]
+            v.level = f"{brand + ' · ' if b else ''}{v.n} ähnliche Inserate{where}"
+            v.group = kind
             v.comps = [{"t": self.d_title[x[2]][:70], "p": round(self.d_price[x[2]], 2),
                         "s": 1 if self.d_sale[x[2]] else 2 if self.d_gone[x[2]] else 0}
                        for x in sorted(pts, key=lambda x: -x[3])[:4]]
@@ -518,6 +629,9 @@ class MarketIndex:
             if acc_title and sum(x[1] for x in pts if self.d_acc[x[2]]) / sw < 0.5:
                 conf *= 0.4
                 v.flags.append("Zubehör?")
+            conf *= KIND_CONF[kind]
+            if kind == "tail" and b:
+                v.flags.append("kleine Marke")
         else:
             self._coarse(v, b, brand, cat, cg, ratio)
             if not v.n:
