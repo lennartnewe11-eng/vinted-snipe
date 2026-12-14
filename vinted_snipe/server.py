@@ -19,7 +19,7 @@ from .insights import overview
 from .market import MarketEngine
 from .mstore import MarketStore, market_db_path
 from .radar import RadarEngine
-from .scraper import CONDITIONS, DOMAINS, VintedError, query_from_vinted_url
+from .scraper import CONDITIONS, DOMAINS, VintedClient, VintedError, query_from_vinted_url
 from .store import DEFAULT_DB, Store
 
 STATIC = Path(__file__).parent / "static"
@@ -31,10 +31,12 @@ class App:
         self.engine = RadarEngine(self.store, delay=delay)
         self._cat_lock = threading.Lock()
         self.jobs: dict[str, dict] = {}
-        # Version 3: Markt-Scanner (eigene Datenbank market.db). Er teilt sich den Vinted-Zugang
-        # mit dem alten Radar; es läuft immer nur einer von beiden, damit Vinted nicht bremst.
+        # Version 3: Markt-Scanner (eigene Datenbank market.db). Er hat einen eigenen Vinted-Zugang,
+        # der nie ein Login-Cookie sendet: zehntausende Abrufe am Tag sollen nicht an deinem Konto
+        # hängen (Vinteds AGB verbieten automatisierte Abrufe, Folge kann eine Kontosperrung sein).
+        # Es läuft immer nur einer von beiden Scannern, damit Vinted nicht bremst.
         self.mstore = MarketStore(market_db_path(db_path))
-        self.market = MarketEngine(self.mstore, self.engine.client, categories=self.categories)
+        self.market = MarketEngine(self.mstore, VintedClient(delay=delay), categories=self.categories)
         self.mode = self.mstore.get_setting("mode", "markt")
         self._insights: tuple[float, dict] | None = None
         if start_feed:
@@ -58,7 +60,8 @@ class App:
         if self._insights and now - self._insights[0] < 60:
             return self._insights[1]
         from .market import _host
-        data = overview(self.mstore, self.market.segments, now, host="www." + _host(self.market.config["domain"]))
+        data = overview(self.mstore, self.market.segments, now, host="www." + _host(self.market.config["domain"]),
+                        offer=self.market.config.get("offer_discount", "auto"))
         data["accuracy"] = self.market.index.accuracy
         data["ratio"] = round(self.market.index.ratio_all, 2)
         self._insights = (now, data)
@@ -97,7 +100,7 @@ class App:
             cached = self.store.get_setting(key)
             if cached and time.time() - cached["ts"] < 7 * 86400:
                 return cached["items"]
-            items = self.engine.client.fetch_categories(domain)
+            items = self.market.client.fetch_categories(domain)      # ohne Login
             self.store.set_setting(key, {"ts": time.time(), "items": items})
             return items
 
@@ -192,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             if what not in ("sales", "history"):
                 self._json(400, {"error": "unbekannter Export"})
                 return
-            cols, rows = self.app.mstore.export_rows(what)
+            cols, rows = self.app.mstore.export_rows(what, offer=mk.config.get("offer_discount", "auto"))
             from .market import _host
             host = "www." + _host(mk.config["domain"])
             buf = io.StringIO()
@@ -255,7 +258,11 @@ class Handler(BaseHTTPRequestHandler):
         eng = self.app.engine
         mk = self.app.market
         if u.path == "/api/v3/config":
-            self._run(lambda: mk.update_config(self._body()))
+            def run():
+                cfg = mk.update_config(self._body())
+                self.app._insights = None          # Markt-Übersicht gleich mit neuen Einstellungen
+                return cfg
+            self._run(run)
             return
         if u.path == "/api/v3/backup":
             self._run(lambda: mk.backup(full=bool(self._body().get("full"))))

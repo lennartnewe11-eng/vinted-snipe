@@ -30,7 +30,7 @@ from pathlib import Path
 from .mstore import MarketStore
 from .radar import SourceClock, disappeared
 from .scraper import PER_PAGE, SearchQuery, VintedError
-from .valuation import MarketIndex, assess, brand_key, buyer_fee
+from .valuation import MarketIndex, assess, brand_key, buyer_fee, paid_price
 from .analysis import normalize
 from .words import is_junk, is_kids
 
@@ -59,6 +59,7 @@ DEFAULT_CONFIG = {
     "backup_dir": "",        # Ordner für Sicherungen (leer = "backups" neben der Datenbank)
     "backup_hours": 6,       # alle so viele Stunden sichern (0 = aus)
     "backup_keep": 14,       # so viele Sicherungen aufheben
+    "offer_discount": "auto",  # Preisvorschläge von Verkaufspreisen abziehen: "auto" (laut Studie), Prozent, 0 = aus
 }
 
 REFRESH = 120.0              # Vinted liefert pro Abfrage nur etwa alle 2 Min. Neues
@@ -207,11 +208,15 @@ class MarketEngine:
                 v = bool(v)
             elif k == "skip_segments":
                 v = [str(x) for x in (v or [])]
+            elif k == "offer_discount":
+                v = "auto" if str(v).strip().lower() in ("auto", "", "none") else max(0, min(40, int(float(v))))
             cfg[k] = v
         self.config = cfg
         self.store.set_setting("config", cfg)
         if "scan_rate" in changes:
             self.budget_now = float(cfg["scan_rate"])
+        if "offer_discount" in changes:
+            self.last_index = 0.0          # Bewertung mit dem neuen Abschlag gleich neu aufbauen
         self._wake.set()
         return cfg
 
@@ -528,8 +533,12 @@ class MarketEngine:
     def rebuild_index(self) -> None:
         now = time.time()
         idx = MarketIndex(dict(self.index.cat_root))
-        idx.build(self.store.asks(now - 14 * 86400), self.store.sales_since(now - 90 * 86400),
-                  self.store.checks_since(now - 90 * 86400), now)
+        sales = self.store.sales_since(now - 90 * 86400)
+        offer = self.config.get("offer_discount", "auto")
+        for s in sales:
+            # gespeichert ist der zuletzt angezeigte Preis; bezahlt wird oft weniger (Preisvorschläge)
+            s["price"] = paid_price(s["price"], offer)
+        idx.build(self.store.asks(now - 14 * 86400), sales, self.store.checks_since(now - 90 * 86400), now)
         with self._index_lock:
             self.index = idx
         self.last_rescore = 0.0           # gleich alles neu bewerten

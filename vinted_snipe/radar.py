@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .explore import Explorer, candidates
 from .feed import (FeedEngine, SORTS, SourceQuery, apply_filters, clean_spec, diversify, enrich,
-                   expand_spec, spec_label)
+                   expand_spec, spec_label, login_cookie)
 from .predict import HORIZON_MIN, SellModel, brand_sell_rates, features, ref_trust, sell_label
 from .profile import Profile, build_profile
 from .scraper import PER_PAGE, VintedError
@@ -818,8 +818,9 @@ class RadarEngine(FeedEngine):
         return {"version": self.version, "running": bool(self.inflight),
                 "next_in": max(0, round((nxt or now) - now)), "last_cycle": self.status.get("last_cycle"),
                 "new_last_10min": sum(n for t, n in self.new_log if now - t < 600),
-                "picks": self.picks_count, "logged_in": bool(self.config.get("cookie")),
-                "login_problem": (self.client.cookie_error if self.config.get("cookie")
+                "picks": self.picks_count, "logged_in": bool(login_cookie(self.config)),
+                "login_saved": bool(self.config.get("cookie")),
+                "login_problem": (self.client.cookie_error if login_cookie(self.config)
                                   and not self.client.login_active() else None),
                 "enabled": self.config["enabled"], "last_error": self.current_error(),
                 "rate": self.status.get("rate", 0), "own": len(self.scan_sources()),

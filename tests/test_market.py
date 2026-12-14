@@ -9,7 +9,9 @@ from vinted_snipe.mstore import MarketStore
 import json
 
 from vinted_snipe.scraper import ItemDetails, Listing, parse_item_html
-from vinted_snipe.valuation import MarketIndex, assess, brand_key, plausibility, title_tokens
+from vinted_snipe.insights import overview
+from vinted_snipe.valuation import (MarketIndex, assess, brand_key, offer_discount, paid_price, plausibility,
+                                    title_tokens)
 
 CATS = [
     {"id": 5, "title": "Herren", "path": "Herren", "depth": 0, "parent": None},
@@ -342,3 +344,66 @@ class ImageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OfferTest(unittest.TestCase):
+    """Preisvorschläge: verkaufte Artikel gehen oft unter dem zuletzt angezeigten Preis weg."""
+
+    def engine(self):
+        store = MarketStore(":memory:")
+        fake = FakeClient()
+        eng = MarketEngine(store, fake, categories=lambda d: CATS)
+        eng.ensure_segments()
+        return eng, fake, store
+
+    def test_discount_follows_the_study_by_price(self):
+        self.assertAlmostEqual(offer_discount(5), 0.537 * 0.222)        # unter 10 €
+        self.assertAlmostEqual(offer_discount(15), 0.753 * 0.200)       # 10–20 €
+        self.assertAlmostEqual(offer_discount(300), 0.841 * 0.136)      # ab 60 €
+        lo, hi = sorted((offer_discount(5), offer_discount(15)))
+        self.assertTrue(lo < offer_discount(10) < hi)                   # gleitend zwischen den Stufen
+        for p in (1, 9.99, 10, 20, 35, 60, 80, 500):
+            self.assertTrue(0.11 <= offer_discount(p) <= 0.16, p)
+
+    def test_fixed_or_no_discount(self):
+        self.assertEqual(offer_discount(50, 10), 0.10)
+        self.assertEqual(offer_discount(50, "15"), 0.15)
+        self.assertEqual(offer_discount(50, 0), 0.0)
+        self.assertEqual(offer_discount(50, 90), 0.4)                   # Vinted erlaubt höchstens 40 % weniger
+        self.assertEqual(offer_discount(50, "quatsch"), 0.0)
+        self.assertEqual(paid_price(100, 10), 90.0)
+        self.assertEqual(paid_price(100), round(100 * (1 - 0.841 * 0.136), 2))
+        self.assertIsNone(paid_price(None))
+
+    def test_sales_count_as_paid_in_valuation_stats_and_export(self):
+        eng, fake, store = self.engine()
+        fake.lists["1242"] = [L(100 + i, 100, f"Nike Dunk Low Panda {i}") for i in range(6)]
+        eng.poll_segment(eng.segments["1242"])
+        now = time.time()
+        for i in range(6):
+            store.record_check(store.get(100 + i), ItemDetails(sold=True, can_buy=False, closed=True, price=100.0), now)
+        self.assertEqual({s["price"] for s in store.sales_since(0)}, {100.0})   # gespeichert: angezeigter Preis
+        eng.rebuild_index()
+        sold = {p for v in eng.index.sold.values() for p in v}
+        self.assertEqual(sold, {paid_price(100)})                      # bewertet: geschätzt bezahlt
+        # Einstellung ändern: Index wird neu aufgebaut, 0 = nichts abziehen
+        eng.update_config({"offer_discount": "0"})
+        self.assertEqual((eng.config["offer_discount"], eng.last_index), (0, 0.0))
+        eng.rebuild_index()
+        self.assertEqual({p for v in eng.index.sold.values() for p in v}, {100.0})
+        eng.update_config({"offer_discount": "99"})
+        self.assertEqual(eng.config["offer_discount"], 40)
+        eng.update_config({"offer_discount": "auto"})
+        self.assertEqual(eng.config["offer_discount"], "auto")
+        # Markt-Übersicht: geschätzt bezahlt, angezeigter Preis bleibt sichtbar
+        m = overview(store, eng.segments, time.time(), offer="auto")
+        self.assertEqual(m["recent_sales"][0]["price"], 100.0)
+        self.assertEqual(m["recent_sales"][0]["paid"], paid_price(100))
+        self.assertEqual(m["brands"][0]["med_sold"], paid_price(100))
+        self.assertEqual(m["offer"], "auto")
+        # Export: beide Preise
+        cols, rows = store.export_rows("sales", offer=10)
+        self.assertEqual((rows[0][cols.index("verkaufspreis")], rows[0][cols.index("geschaetzt_bezahlt")]), (100.0, 90.0))
+        cols, rows = store.export_rows("history", offer=10)
+        self.assertTrue(all(r[cols.index("geschaetzt_bezahlt")] == 90.0 for r in rows if r[cols.index("status")] == "verkauft"))
+        self.assertEqual(len(rows), 6)

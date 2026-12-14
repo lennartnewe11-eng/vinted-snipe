@@ -25,7 +25,8 @@ Der Browser öffnet sich auf `http://localhost:8000/` mit dem Markt-Scanner. Die
   Versand. Beim Weiterverkauf auf Vinted zahlt der nächste Käufer Gebühr und Versand.
 * **Womit verglichen wurde:** z. B. „Verglichen mit 18 ähnlichen Inseraten, davon 6 schon weg ·
   Median 78 €“ und darunter drei der Vergleichsinserate mit Preis (grün „verkauft“, grau „weg“).
-  So siehst du sofort, ob der Vergleich passt.
+  So siehst du sofort, ob der Vergleich passt. Bei verkauften steht der geschätzt bezahlte Preis
+  („~“, siehe Preisvorschläge).
 * **Wie verglichen wird:** gleiche Marke und Kategorie, dazu möglichst dieselben aussagekräftigen
   Wörter im Titel. Seltene Wörter („dualshock“, „playstation4“, „ansley“) zählen viel, häufige
   („schuhe“, „jacke“) wenig. Aus den bis zu 40 ähnlichsten wird der Preis geschätzt: bestätigte
@@ -61,7 +62,13 @@ Deals wurde.
 vor. Einzelne Bereiche kannst du auslassen.
 
 **Einstellungen.** Mindestpreis (Standard 10 €), Höchstpreis als Budget pro Kauf (filtert schon bei
-Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
+Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Preisvorschläge, Speicherdauer.
+
+**Ohne Login.** Der Markt-Scanner ruft Vinted immer ohne Login ab, auch wenn im alten Radar ein
+Vinted-Cookie gespeichert ist. Vinteds AGB verbieten automatisierte Abrufe (Bots, Scraping, Data
+Mining); als Folge nennt Vinted unter anderem die Sperrung des Kontos. Ohne Login hängen die
+Abrufe nicht an deinem Konto. Bremsen oder sperren kann Vinted dann aber weiterhin deine
+Internetverbindung.
 
 ### Wie er sucht
 
@@ -97,6 +104,27 @@ Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
   rechnet sie mit dem gelernten Verhältnis Verkaufspreis : Angebotspreis herunter (anfangs 85 %).
   Gelernt wird das Verhältnis, indem jeder Verkauf mit den Angebotspreisen ähnlicher Inserate
   verglichen wird.
+* **Preisvorschläge:** Nach dem Verkauf zeigt die Inseratsseite den zuletzt angezeigten Preis, nicht
+  den bezahlten. Viele Artikel gehen aber über Preisvorschläge darunter weg (Vinted erlaubt bis
+  40 % weniger). Laut einer Auswertung von 198.697 Vinted-Einzelverkäufen ([Bleam, 21.8.–20.10.2026](https://bleam.app/en/blog/vinted/etude-negociation-vinted-2026))
+  gehen 3 von 4 mit Rabatt weg:
+
+  | Preis | mit Rabatt | üblicher Rabatt | Abschlag über alle Verkäufe |
+  |---|---|---|---|
+  | unter 10 € | 54 % | 22 % | 12 % |
+  | 10–20 € | 75 % | 20 % | 15 % |
+  | 20–35 € | 79 % | 18 % | 14 % |
+  | 35–60 € | 83 % | 14 % | 12 % |
+  | ab 60 € | 84 % | 14 % | 11 % |
+
+  Der Abschlag über alle Verkäufe ist Anteil × üblicher Rabatt (die Studie nennt den Rabatt für
+  die rabattierten Verkäufe). Diesen Abschlag zieht das Tool von jedem erkannten Verkauf ab,
+  zwischen den Preisstufen gleitend, bevor Verkäufe in die Bewertung, die Markt-Tabellen und den
+  Export („geschaetzt_bezahlt“) eingehen. Gespeichert bleibt der angezeigte Preis, so lässt sich
+  die Einstellung jederzeit ändern (Einstellungen → Preisvorschläge: laut Studie, fester Wert oder
+  gar nicht). Die Daten stammen von Verkäufern, die Bleam nutzen (Wiederverkäufer mit
+  automatischen Angeboten). Private Verkäufer geben vielleicht weniger nach, für deinen eigenen
+  Weiterverkauf passt der Wert aber gut.
 * Inserate werden nach der Speicherdauer gelöscht (Standard 3 Tage). Gemessen: rund 500 neue
   Inserate pro Minute, also gut 700.000 am Tag. Bilder werden 12 Stunden lang gespeichert, danach
   nur noch bei möglichen Deals; die Begründung nur bei möglichen Deals. Gemessen: knapp 400 Byte pro Inserat, also etwa 300 MB pro Tag und knapp 1 GB bei
@@ -113,8 +141,9 @@ Vinted), Versandkosten, Tempo, Anteil für Nachprüfungen, Speicherdauer.
 * Unter **Einstellungen → Sicherung** lassen sich Ordner (z. B. in iCloud Drive oder Dropbox),
   Abstand und Anzahl ändern. „Komplett sichern“ kopiert zusätzlich alle gespeicherten Inserate
   (groß, mehrere hundert MB).
-* **Export als CSV** (Markt-Tab oder Einstellungen): alle Verkäufe und der Verlauf, jede Zeile mit
-  Link zum Inserat auf Vinted. Öffnet sich in Excel und Numbers.
+* **Export als CSV** (Markt-Tab oder Einstellungen): alle Verkäufe (angezeigter und geschätzt
+  bezahlter Preis) und der Verlauf, jede Zeile mit Link zum Inserat auf Vinted. Öffnet sich in Excel
+  und Numbers.
 * Die Daten liegen nicht im Programmordner. Beim Update (ZIP ersetzen) bleiben sie erhalten.
 
 **Wichtig:** Die Schätzungen sind am Anfang grob. Lass den Scanner möglichst lange laufen – nach
@@ -277,8 +306,10 @@ Zwischenergebnis bleibt erhalten.
 - **Flamme und „hat zuletzt X Angebote bekommen“**: Das Tool liest beides aus, sobald Vinted es
   mitliefert (Flamme in der Trefferliste, Angebots-Hinweis auf der Inseratsseite). Bei anonymen
   Abrufen hat Vinted diese Angaben in unseren Tests nicht ausgeliefert. Unter „Profil & Quellen“
-  kannst du optional dein Vinted-Session-Cookie eintragen, dann ruft das Tool Vinted als du ab.
-  Das geschieht auf eigenes Risiko; das Cookie bleibt lokal.
+  kannst du optional dein Vinted-Session-Cookie eintragen und den Login einschalten (standardmäßig
+  aus), dann ruft das alte Radar Vinted als du ab. **Risiko:** Vinteds AGB verbieten automatisierte
+  Abrufe; mit Login hängen sie an deinem Konto, und Vinted kann es sperren. Der Markt-Scanner
+  verwendet den Login nie. Das Cookie bleibt lokal.
   Vinted erneuert das Login im Browser regelmäßig; ein kopiertes Cookie läuft irgendwann ab. Lehnt
   Vinted es ab oder liefert damit keine Trefferliste mehr, scannt das Tool automatisch **ohne
   Login weiter** und zeigt oben „Login abgelaufen“. Dann einfach ein neues Cookie eintragen.
@@ -314,8 +345,10 @@ Weboberfläche mit eigener Datenbank oder anderem Port:
 Vinted hat keine offizielle API. Das Tool liest die normalen Webseiten aus; ändert Vinted das
 Format, muss `vinted_snipe/scraper.py` angepasst werden. Es startet höchstens eine Abfrage pro
 Sekunde, höchstens drei gleichzeitig. Zu viele Abfragen oder ein zu kurzes Intervall können dazu führen, dass Vinted
-blockiert (HTTP 403/429). Die Nutzung erfolgt auf eigene Verantwortung im Rahmen der
-Nutzungsbedingungen von Vinted.
+blockiert (HTTP 403/429). Vinteds AGB (Fassung ab 5.10.2026) verbieten externe Software-Tools wie
+Bots und Scraping-Programme sowie Data Mining ohne Erlaubnis von Vinted; mögliche Folgen reichen bis
+zur Sperrung des Kontos. Deshalb ruft der Markt-Scanner nie mit Login ab, und das alte Radar nur,
+wenn du den Login ausdrücklich einschaltest. Die Nutzung erfolgt auf eigene Verantwortung.
 
 ## Tests
 

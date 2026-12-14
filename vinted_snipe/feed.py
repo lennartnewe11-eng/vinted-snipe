@@ -37,7 +37,14 @@ DEFAULT_CONFIG = {
     "auto_blocked": [],       # automatisch beobachtete Suchen, die der Nutzer nicht will    # Radar: Lückenfüller, die der Nutzer nicht mehr will
     "detail_checks": 4,       # Inseratsseiten pro Runde (Likes, Angebote, Upload-Zeit)
     "cookie": "",             # optional: eigenes Vinted-Login
+    "use_login": False,       # Login nur auf ausdrücklichen Wunsch verwenden (Risiko: Kontosperrung)
 }
+
+
+def login_cookie(cfg: dict) -> str:
+    """Das Cookie, das tatsächlich gesendet wird: nur wenn der Login ausdrücklich eingeschaltet ist.
+    Vinteds AGB verbieten automatisierte Abrufe; mit Login hängen sie an deinem Konto."""
+    return (cfg.get("cookie") or "").strip() if cfg.get("use_login") else ""
 
 MAX_COMBOS = 12
 MAX_RESULT_ITEMS = 1500
@@ -396,7 +403,7 @@ class FeedEngine:
     def __init__(self, store: Store, delay: float = 1.0):
         self.store = store
         cfg = {**DEFAULT_CONFIG, **(store.get_setting("feed_config") or {})}
-        self.client = VintedClient(delay=delay, cookie=cfg.get("cookie", ""))
+        self.client = VintedClient(delay=delay, cookie=login_cookie(cfg))
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -422,9 +429,10 @@ class FeedEngine:
         cfg["detail_checks"] = max(0, min(20, int(cfg["detail_checks"])))
         cfg["scan_rate"] = max(10, min(120, int(cfg.get("scan_rate") or 30)))
         cfg["sources"] = [clean_spec(s) for s in cfg["sources"]]
+        cfg["use_login"] = bool(cfg.get("use_login"))
         self.store.set_setting("feed_config", cfg)
-        if (cfg.get("cookie") or "").strip() != self.client.cookie:
-            self.client.set_cookie(cfg.get("cookie") or "")     # neues Cookie: Login wieder versuchen
+        if login_cookie(cfg) != self.client.cookie:
+            self.client.set_cookie(login_cookie(cfg))     # neues Cookie oder Login an/aus
         self._wake.set()
         return cfg
 
@@ -737,8 +745,9 @@ class FeedEngine:
         srcs = self.active_sources()
         return {**self.status, "enabled": cfg["enabled"], "interval": cfg["interval"],
                 "active_sources": [{"key": s.key, "label": s.label, "origin": s.origin} for s in srcs],
-                "tracked_total": self.store.count_listings(), "logged_in": bool(cfg.get("cookie")),
-                "login_problem": self.client.cookie_error if cfg.get("cookie") and not self.client.login_active() else None,
+                "tracked_total": self.store.count_listings(), "logged_in": bool(login_cookie(cfg)),
+                "login_saved": bool(cfg.get("cookie")),
+                "login_problem": self.client.cookie_error if login_cookie(cfg) and not self.client.login_active() else None,
                 "flames_24h": self.store.count_flames(time.time() - 86400),
                 "requests": self.client.requests}
 

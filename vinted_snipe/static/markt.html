@@ -186,7 +186,7 @@ h2.sec { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; colo
     <h2 class="sec">Wie gut Verkäufe erfasst werden</h2>
     <div class="panel"><div id="track"></div></div>
     <h2 class="sec">Zuletzt erkannte Verkäufe</h2>
-    <div class="panel"><div id="recent"></div><div class="small" style="padding-top:8px">Alle Verkäufe als Tabelle (mit Link): <a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf aller Inserate mit bekanntem Ausgang als CSV</a></div></div>
+    <div class="panel"><div id="recent"></div><div class="small" id="offerNote" style="padding-top:8px"></div><div class="small" style="padding-top:6px">Alle Verkäufe als Tabelle (mit Link): <a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf aller Inserate mit bekanntem Ausgang als CSV</a></div></div>
     <h2 class="sec">Marken mit den meisten Verkäufen (30 Tage)</h2>
     <div class="panel"><div id="brands"></div></div>
     <h2 class="sec">Bereiche</h2>
@@ -275,12 +275,12 @@ function card(d) {
       </div>
       <div class="body">
         <div class="profit"><b>+${eur(d.profit)}</b><span>Gewinn · ${pct(d.roi)} Rendite</span></div>
-        <div class="calc">Kauf <b>${eur(d.buy)}</b> <span title="Preis ${eur(d.price)} + Käuferschutz ${eur(d.fee)} + Versand ${eur(b.ship)}">(${eur(d.price)} + Gebühr + Versand)</span> → Wiederverkauf <b>${eur(d.value)}</b></div>
+        <div class="calc">Kauf <b>${eur(d.buy)}</b> <span title="Preis ${eur(d.price)} + Käuferschutz ${eur(d.fee)} + Versand ${eur(b.ship)}">(${eur(d.price)} + Gebühr + Versand)</span> → Wiederverkauf <b title="Was ein Käufer voraussichtlich bezahlt – nach üblichen Preisvorschlägen">${eur(d.value)}</b></div>
         <div class="title">${esc(d.title)}</div>
         <div class="sub">${esc([d.brand, d.size, d.cond].filter(Boolean).join(' · '))}</div>
         <div class="sub">${esc(d.segment.split(' › ').slice(1).join(' › '))} · ${ageMin(d.age_min)}</div>
         <div class="why">${esc(b.text || '')}${b.median ? ` · Median ${eur(b.median)}` : ''}
-          ${(b.comps || []).length ? `<div class="comps">${b.comps.slice(0, 3).map(c => `<div><b>${eur(c.p)}</b>${c.s === 1 ? '<i class="sold">verkauft</i>' : c.s === 2 ? '<i class="gone">weg</i>' : ''} ${esc(c.t)}</div>`).join('')}</div>` : ''}
+          ${(b.comps || []).length ? `<div class="comps">${b.comps.slice(0, 3).map(c => `<div${c.s === 1 ? ' title="Verkauft. Preis geschätzt: zuletzt angezeigter Preis abzüglich üblicher Preisvorschläge"' : ''}><b>${c.s === 1 ? '~' : ''}${eur(c.p)}</b>${c.s === 1 ? '<i class="sold">verkauft</i>' : c.s === 2 ? '<i class="gone">weg</i>' : ''} ${esc(c.t)}</div>`).join('')}</div>` : ''}
           ${esc(sells + fast)}
           <div class="conf">Sicherheit <span class="meter"><i style="width:${Math.round((b.conf || 0) * 100)}%"></i></span>${pct(b.conf)}</div></div>
       </div>
@@ -366,13 +366,13 @@ async function loadMarket() {
     barChart($('#chSold'), m.series, 'sold', 'var(--series-2)', 'Verkäufe');
     $('#brands').innerHTML = table([
       { h: 'Marke', f: r => esc(r.brand) }, { h: 'Verkäufe', n: 1, f: r => num(r.sales) },
-      { h: 'Verkaufspreis (Median)', n: 1, f: r => eur(r.med_sold) }, { h: 'Angebotspreis (Median)', n: 1, f: r => eur(r.med_ask) },
+      { h: 'bezahlt, geschätzt (Median)', n: 1, f: r => eur(r.med_sold) }, { h: 'Angebotspreis (Median)', n: 1, f: r => eur(r.med_ask) },
       { h: 'Verkauf : Angebot', n: 1, f: r => r.ratio ? pct(r.ratio) : '–' }, { h: 'am 1. Tag verkauft', n: 1, f: r => pct(r.fast) },
       { h: 'Verkaufsquote', n: 1, f: r => pct(r.sell_rate) }, { h: 'neu in 7 Tagen', n: 1, f: r => num(r.listed_7d) }], m.brands);
     $('#cats').innerHTML = table([
       { h: 'Bereich', f: r => esc(r.label) }, { h: 'neu pro Std.', n: 1, f: r => num(r.per_hour) },
       { h: 'gesehen (7 T.)', n: 1, f: r => num(r.listed_7d) }, { h: 'Deals ≥ 10 € (7 T.)', n: 1, f: r => num(r.deals_7d) },
-      { h: 'Verkäufe', n: 1, f: r => num(r.sales) }, { h: 'Verkaufspreis (Median)', n: 1, f: r => eur(r.med_sold) },
+      { h: 'Verkäufe', n: 1, f: r => num(r.sales) }, { h: 'bezahlt, geschätzt (Median)', n: 1, f: r => eur(r.med_sold) },
       { h: 'Verkaufsquote', n: 1, f: r => pct(r.sell_rate) }], m.categories);
     $('#best').innerHTML = table([
       { h: 'Inserat', f: r => `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a><div class="small">${esc(r.brand)}</div>` },
@@ -384,8 +384,10 @@ async function loadMarket() {
     $('#recent').innerHTML = table([
       { h: 'Inserat', f: r => `${link(r)}<div class="small">${esc([r.brand, r.size, r.cond].filter(Boolean).join(' · '))}</div>` },
       { h: 'Kategorie', f: r => esc((r.cat_path || '').split(' › ').slice(0, 3).join(' › ')) },
-      { h: 'eingestellt für', n: 1, f: r => eur(r.list_price) }, { h: 'verkauft für', n: 1, f: r => eur(r.price) },
+      { h: 'eingestellt für', n: 1, f: r => eur(r.list_price) },
+      { h: 'bezahlt, geschätzt', n: 1, f: r => r.paid != null && r.paid !== r.price ? `~${eur(r.paid)}<div class="small">angezeigt ${eur(r.price)}</div>` : eur(r.price) },
       { h: 'verkauft nach', n: 1, f: r => dur(r.hours) }, { h: 'erkannt', n: 1, f: r => ago(r.ts) }], m.recent_sales || []);
+    $('#offerNote').innerHTML = offerText(m.offer);
     const t = m.tracking || {};
     const names = { weg: 'aus der Liste verschwunden', stichprobe: 'Zufallsstichprobe', deal: 'Deal nach 45 Min.', vorab: 'vor dem Anzeigen', erneut: 'erneut (reserviert/Kauf lief)', alt: 'vor diesem Update' };
     const rows = Object.entries(t.by_reason || {}).map(([k, v]) => ({ k, ...v }));
@@ -420,6 +422,13 @@ $('#segs').addEventListener('click', async e => {
   loadSegs();
 });
 
+// Preisvorschläge: wie die geschätzt bezahlten Preise entstehen
+function offerText(o) {
+  const what = o === 'auto' || o == null ? 'üblicher Preisvorschläge (laut Studie 11–15 %, je nach Preis)' : +o > 0 ? `von ${+o} % für Preisvorschläge` : null;
+  return what ? `<b>Bezahlt, geschätzt</b> = zuletzt angezeigter Preis abzüglich ${what}. Den tatsächlich bezahlten Preis zeigt Vinted nicht. Einstellbar unter Einstellungen → Preisvorschläge.`
+    : 'Preisvorschläge werden nicht abgezogen (Einstellungen → Preisvorschläge): Verkaufspreise sind die zuletzt angezeigten Preise.';
+}
+
 // ---------- Einstellungen ----------
 async function loadSettings() {
   const c = await api('/api/v3/config');
@@ -430,6 +439,8 @@ async function loadSettings() {
     row('Versandkosten beim Kauf', `<input type="number" data-k="ship_in" value="${c.ship_in}" min="0" step="0.5"> €`, 'Zahlst du als Käufer zusätzlich zum Preis und zum Käuferschutz (0,70 € + 5 %). Beim Weiterverkauf zahlt der nächste Käufer Versand und Gebühr.'),
     row('Tempo', `<select data-k="scan_rate">${[[20, 'sparsam – 20'], [30, 'normal – 30'], [40, 'zügig – 40'], [60, 'schnell – 60 (Vinted bremst eher)']].map(([v, l]) => `<option value="${v}" ${+c.scan_rate === v ? 'selected' : ''}>${l} Anfragen/Min.</option>`).join('')}</select>`, 'Bremst Vinted, senkt der Scanner das Tempo von selbst.'),
     row('Anteil für Nachprüfungen', `<select data-k="check_share">${[[0.15, '15 %'], [0.25, '25 %'], [0.3, '30 %'], [0.4, '40 %']].map(([v, l]) => `<option value="${v}" ${+c.check_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>`, 'Nachprüfungen erkennen Verkäufe (mit Preis) – mehr davon heißt bessere Marktdaten, aber weniger neue Inserate.'),
+    row('Preisvorschläge', `<select data-k="offer_discount">${[['auto', 'laut Studie abziehen (11–15 %, je nach Preis)'], [0, 'nicht abziehen'], [5, '5 % abziehen'], [10, '10 % abziehen'], [15, '15 % abziehen'], [20, '20 % abziehen'], [25, '25 % abziehen']].map(([v, l]) => `<option value="${v}" ${String(c.offer_discount ?? 'auto') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`,
+      'Auf der Inseratsseite steht nach dem Verkauf der zuletzt angezeigte Preis. Viele Artikel gehen aber über Preisvorschläge darunter weg, und den bezahlten Preis zeigt Vinted nicht. Laut einer Auswertung von 198.697 Vinted-Verkäufen (Bleam, Aug.–Okt. 2026) gehen 3 von 4 mit Rabatt weg, üblich sind 14–22 %; über alle Verkäufe gerechnet sind das 11–15 %. Der Abschlag gilt für erkannte Verkäufe und senkt damit auch die geschätzten Wiederverkaufswerte und Gewinne.'),
     row('Speicherdauer für Inserate', `<input type="number" data-k="keep_days" value="${c.keep_days}" min="1" max="60"> Tage`, 'Gilt für Inserate ohne bekannten Ausgang (rund 300 MB pro Tag). Verkäufe, Prüfergebnisse, Tageszahlen und Inserate mit bekanntem Ausgang (verkauft, verschwunden, gelöscht) bleiben immer gespeichert.'),
     row('Sicherung', `<input type="text" data-k="backup_dir" value="${esc(c.backup_dir || '')}" placeholder="${esc(c.backup_dir_effective || '')}" style="width:min(420px,100%)">
       <div style="margin-top:6px">alle <select data-k="backup_hours">${[[0, 'nie (aus)'], [1, '1 Std.'], [6, '6 Std.'], [24, '24 Std.']].map(([v, l]) => `<option value="${v}" ${+c.backup_hours === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -439,7 +450,7 @@ async function loadSettings() {
       'Gesichert werden Verkäufe, Prüfergebnisse, Inserate mit bekanntem Ausgang, Tageszahlen und Einstellungen – klein, ein paar MB. Leer = Ordner „backups“ neben der Datenbank. Tipp: einen Ordner in iCloud Drive oder Dropbox eintragen, dann liegt die Sicherung auch außerhalb des Rechners. Beim Beenden mit Strg + C wird ebenfalls gesichert.'),
     row('Export', `<a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf als CSV</a>`, 'Für Excel/Numbers, jede Zeile mit Link zum Inserat auf Vinted.'),
     row('Kinderartikel', `<label class="check"><input type="checkbox" data-k="hide_kids" ${c.hide_kids ? 'checked' : ''}> ausblenden</label>`),
-    row('Scanner', `<div class="seg" id="modeSeg"><button data-mode="markt" class="${c.mode === 'markt' ? 'on' : ''}">Markt-Scanner (neu)</button><button data-mode="radar" class="${c.mode === 'radar' ? 'on' : ''}">Radar mit eigenen Suchen (alt)</button></div>`, 'Es läuft immer nur einer, damit Vinted nicht bremst. Das alte Radar findest du unter <a href="/radar">/radar</a>, den Vinted-Login unter <a href="/klassisch">/klassisch</a> → Profil & Quellen.'),
+    row('Scanner', `<div class="seg" id="modeSeg"><button data-mode="markt" class="${c.mode === 'markt' ? 'on' : ''}">Markt-Scanner (neu)</button><button data-mode="radar" class="${c.mode === 'radar' ? 'on' : ''}">Radar mit eigenen Suchen (alt)</button></div>`, 'Es läuft immer nur einer, damit Vinted nicht bremst. Der Markt-Scanner ruft Vinted immer ohne Login ab. Das alte Radar findest du unter <a href="/radar">/radar</a>; ob es deinen Vinted-Login verwendet, stellst du unter <a href="/klassisch">/klassisch</a> → Profil & Quellen ein (standardmäßig aus).'),
   ].join('') + '<div class="small" id="saved" style="padding-top:10px"></div>';
 }
 $('#form').addEventListener('change', async e => {

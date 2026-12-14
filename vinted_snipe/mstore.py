@@ -416,23 +416,25 @@ class MarketStore:
                 pass
         return {"path": str(fn), "mb": round(fn.stat().st_size / 1e6, 2), "ts": now}
 
-    def export_rows(self, what: str) -> tuple[list[str], list[tuple]]:
-        """Spalten und Zeilen für den CSV-Export (ohne Link; den ergänzt der Server)."""
+    def export_rows(self, what: str, offer="auto") -> tuple[list[str], list[tuple]]:
+        """Spalten und Zeilen für den CSV-Export (ohne Link; den ergänzt der Server).
+        Bei Verkäufen zusätzlich der geschätzt bezahlte Preis (angezeigter Preis minus üblicher Preisvorschlag)."""
+        from .valuation import paid_price
         with self.lock:
             if what == "sales":
                 cols = ["id", "verkauft_um", "titel", "marke", "kategorie", "groesse", "zustand", "verkaufspreis",
-                        "angebotspreis", "stunden_bis_verkauf"]
-                rows = self._db.execute(
+                        "geschaetzt_bezahlt", "angebotspreis", "stunden_bis_verkauf"]
+                rows = [(*r[:8], paid_price(r[7], offer), *r[8:]) for r in self._db.execute(
                     "SELECT id, datetime(ts,'unixepoch','localtime'), title, brand, COALESCE(cat_path, cat), size, "
-                    "cond, price, list_price, round(hours,1) FROM sales ORDER BY ts DESC").fetchall()
+                    "cond, price, list_price, round(hours,1) FROM sales ORDER BY ts DESC")]
             elif what == "history":
                 self.archive()
                 cols = ["id", "zuerst_gesehen", "titel", "marke", "kategorie", "groesse", "zustand", "preis_anfangs",
-                        "preis_zuletzt", "status", "verschwunden_um", "geprueft_um"]
-                rows = self._db.execute(
+                        "preis_zuletzt", "geschaetzt_bezahlt", "status", "verschwunden_um", "geprueft_um"]
+                rows = [(*r[:9], paid_price(r[8], offer) if r[9] == "verkauft" else None, *r[9:]) for r in self._db.execute(
                     "SELECT id, datetime(first_seen,'unixepoch','localtime'), title, brand, COALESCE(cat_path, cat), "
                     "size, cond, price_first, price, status, datetime(gone_at,'unixepoch','localtime'), "
-                    "datetime(checked_at,'unixepoch','localtime') FROM history ORDER BY first_seen DESC").fetchall()
+                    "datetime(checked_at,'unixepoch','localtime') FROM history ORDER BY first_seen DESC")]
             else:
                 raise ValueError(what)
         return cols, [tuple(r) for r in rows]

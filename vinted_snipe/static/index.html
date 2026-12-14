@@ -357,8 +357,9 @@ table.small th { color: var(--text-secondary); font-weight: 500; }
           <label class="field">Land <select id="cfg_domain"></select></label>
         </div>
         <p class="hint">Detailprüfung = die Inseratsseite wird geladen, um Upload-Zeit, aktuelle Likes und den Vinted-Hinweis zu Angeboten zu lesen. Das passiert nur für vielversprechende Inserate.</p>
-        <h3 style="margin-top:16px">Vinted-Login (optional)</h3>
-        <p class="hint" style="margin-top:0">Vinted zeigt die Flamme und den Hinweis „hat zuletzt X Angebote bekommen“ nicht allen Besuchern. Wenn du dein Session-Cookie einträgst, ruft das Tool Vinted als du ab und kann diese Angaben auslesen. Das Cookie bleibt nur lokal in deiner Datenbank. Achtung: Automatisierte Abrufe mit deinem Konto erfolgen auf eigenes Risiko.</p>
+        <h3 style="margin-top:16px">Vinted-Login (standardmäßig aus)</h3>
+        <p class="hint" style="margin-top:0">Vinted zeigt die Flamme und den Hinweis „hat zuletzt X Angebote bekommen“ nicht allen Besuchern. Mit deinem Session-Cookie ruft das alte Radar Vinted als du ab und kann diese Angaben auslesen. <b>Risiko:</b> Vinteds AGB verbieten automatisierte Abrufe (Bots, Scraping). Mit Login hängen alle Abrufe des Radars an deinem Konto, Vinted kann es dafür sperren. Deshalb wird der Login nur verwendet, wenn du ihn unten ausdrücklich einschaltest. Der Markt-Scanner ruft Vinted immer ohne Login ab. Das Cookie bleibt nur lokal in deiner Datenbank.</p>
+        <label class="check" style="margin-bottom:6px"><input type="checkbox" id="cfg_use_login"> Login für Abrufe des Radars verwenden (auf eigenes Risiko)</label>
         <div class="row">
           <label class="field grow">Cookie-Header <input type="password" id="cfg_cookie" placeholder="access_token_web=…; …"></label>
           <button class="secondary" id="clearCookie" type="button">Entfernen</button>
@@ -876,7 +877,10 @@ async function loadProfile() {
     $('#activeList').innerHTML = st.active_sources.map(s => `<li><span>${esc(s.label)}</span><span class="origin">${originNames[s.origin]}</span></li>`).join('') || '<li class="hint">Nichts. Lege Quellen an oder suche etwas.</li>';
     for (const k of ['enabled', 'auto_searches', 'auto_brands', 'auto_saved']) $('#cfg_' + k).checked = cfg[k] !== false;
     for (const k of ['interval', 'max_sources', 'detail_checks', 'domain']) $('#cfg_' + k).value = cfg[k];
-    $('#cookieState').textContent = cfg.cookie ? '✓ Ein Cookie ist gespeichert (wird nicht angezeigt).' : 'Kein Cookie gespeichert, Abrufe erfolgen anonym.';
+    $('#cfg_use_login').checked = !!cfg.use_login;
+    $('#cookieState').textContent = !cfg.cookie ? 'Kein Cookie gespeichert, Abrufe erfolgen ohne Login.'
+      : cfg.use_login ? '✓ Ein Cookie ist gespeichert und wird verwendet (wird nicht angezeigt).'
+      : 'Ein Cookie ist gespeichert, wird aber nicht verwendet (Login aus). Abrufe erfolgen ohne Login.';
     const bars = (list, label) => list.length ? `<h3 style="margin-top:12px">${label}</h3><div class="bars">${list.map(x => `<div class="b"><span>${esc(x.name)}</span><span class="track"><i style="width:${Math.round(Math.max(0, x.weight) * 100)}%"></i></span></div>`).join('')}</div>` : '';
     $('#profileView').innerHTML = (prof.positive_actions || prof.brands.length || prof.words.length) ?
       `<p class="hint" style="margin-top:0">Grundlage: ${prof.positive_actions} Klicks/Merken${prof.searches.length ? ` und ${prof.searches.length} Suchen` : ''}. Ältere Aktionen zählen weniger (Halbwertszeit 14 Tage).</p>`
@@ -888,7 +892,8 @@ async function loadProfile() {
 }
 $('#saveConfig').onclick = async () => {
   const body = { enabled: $('#cfg_enabled').checked, auto_searches: $('#cfg_auto_searches').checked, auto_brands: $('#cfg_auto_brands').checked, auto_saved: $('#cfg_auto_saved').checked,
-    interval: +$('#cfg_interval').value, max_sources: +$('#cfg_max_sources').value, detail_checks: +$('#cfg_detail_checks').value, domain: $('#cfg_domain').value };
+    interval: +$('#cfg_interval').value, max_sources: +$('#cfg_max_sources').value, detail_checks: +$('#cfg_detail_checks').value, domain: $('#cfg_domain').value,
+    use_login: $('#cfg_use_login').checked };
   const c = $('#cfg_cookie').value.trim(); if (c) body.cookie = c;
   try { await api('/api/config', body); $('#cfg_cookie').value = ''; loadProfile(); pollStatus(); } catch (e) { showError(e); }
 };

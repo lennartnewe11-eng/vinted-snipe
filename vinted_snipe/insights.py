@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from .mstore import MarketStore
+from .valuation import paid_price
 
 
 def _median(v: list[float]) -> float | None:
@@ -49,7 +50,7 @@ def tracking(store: MarketStore, now: float) -> dict:
 
 
 def overview(store: MarketStore, segments: dict, now: float | None = None, days: int = 30,
-             host: str = "www.vinted.de") -> dict:
+             host: str = "www.vinted.de", offer="auto") -> dict:
     now = now or time.time()
     since = now - days * 86400
     q = store.query
@@ -63,6 +64,8 @@ def overview(store: MarketStore, segments: dict, now: float | None = None, days:
     sell_24h = sum(r[3] for r in early) / len(early) if len(early) >= 10 else None
 
     sales = [dict(r) for r in q("SELECT * FROM sales WHERE ts >= ?", since)]
+    for s in sales:
+        s["paid"] = paid_price(s["price"], offer)     # angezeigter Preis minus üblicher Preisvorschlag
     hours = [s["hours"] for s in sales if s["hours"] is not None]
 
     # Verlauf: neue Inserate und Verkäufe pro Stunde (48 Std.)
@@ -80,7 +83,7 @@ def overview(store: MarketStore, segments: dict, now: float | None = None, days:
     for s in sales:
         b = by_brand.setdefault(s["brand_key"] or "", {"brand": s["brand"] or "ohne Marke", "sold": [], "fast": 0,
                                                         "hours": []})
-        b["sold"].append(s["price"])
+        b["sold"].append(s["paid"])
         b["fast"] += 1 if (s["hours"] or 99) <= 24 else 0
         if s["hours"] is not None:
             b["hours"].append(s["hours"])
@@ -129,7 +132,7 @@ def overview(store: MarketStore, segments: dict, now: float | None = None, days:
         if not (ss or n_l):
             continue
         cats.append({"label": seg.label, "listed_7d": n_l, "deals_7d": n_deals or 0, "sales": len(ss),
-                     "med_sold": _median([s["price"] for s in ss]),
+                     "med_sold": _median([s["paid"] for s in ss]),
                      "med_hours": round(_median([s["hours"] for s in ss if s["hours"] is not None]) or 0, 1)
                      if ss else None,
                      "sell_rate": round(rc[0] / rc[1], 2) if rc and rc[1] >= 5 else None,
@@ -157,9 +160,10 @@ def overview(store: MarketStore, segments: dict, now: float | None = None, days:
         "ORDER BY ts DESC LIMIT 25")]
     for r in recent:
         r["url"] = f"https://{host}/items/{r['id']}"
+        r["paid"] = paid_price(r["price"], offer)
 
     return {"counts": c, "db_mb": store.size_mb(), "tracking": tracking(store, now), "recent_sales": recent, "sell_rate": sell_rate, "sell_24h": sell_24h,
             "checks_late": len(late), "med_hours": _median(hours), "fast_share":
             round(sum(1 for h in hours if h <= 24) / len(hours), 2) if hours else None,
             "series": series, "brands": brands[:25], "listed_brands": [{"brand": b, "listed_7d": n} for b, n in listed],
-            "categories": cats[:40], "best": best, "days": days, "generated": now}
+            "categories": cats[:40], "best": best, "days": days, "generated": now, "offer": offer}

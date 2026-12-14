@@ -6,6 +6,9 @@ Grundlage sind die Marktdaten des Scanners:
 * **Angebotspreise** aller gesehenen Inserate – viel mehr Daten, aber Angebote liegen meist über
   dem, was tatsächlich bezahlt wird. Das Verhältnis Verkaufspreis : Angebotspreis lernt das Tool
   aus den Verkäufen und rechnet Angebotspreise damit herunter.
+* **Preisvorschläge:** Auf der Inseratsseite eines verkauften Artikels steht der zuletzt angezeigte
+  Preis, nicht der bezahlte. Viele Verkäufe gehen aber über Preisvorschläge darunter weg. Davon
+  wird der übliche Abschlag abgezogen (``paid_price``), bevor Verkäufe in die Bewertung eingehen.
 
 Verglichen wird möglichst genau und nur so grob wie nötig:
 
@@ -46,6 +49,45 @@ FAKE_PRONE = {
     "ralph lauren", "polo ralph lauren", "lacoste", "nike", "apple", "dyson", "ugg", "golden goose",
     "trapstar", "corteiz", "essentials", "fear of god", "palm angels", "amiri", "dsquared2", "pandora",
 }
+
+# Preisvorschläge: Bei Vinted gehen viele Verkäufe unter dem angezeigten Preis weg (Käufer schlagen
+# einen Preis vor, Verkäufer schicken Interessenten Angebote). Den bezahlten Preis zeigt Vinted nicht.
+# Grundlage: Auswertung von 198.697 Einzelverkäufen (Bleam, 21.8.–20.10.2026) – je Preisstufe der
+# Anteil der Verkäufe mit Rabatt und der übliche Rabatt. Der übliche Rabatt gilt für die rabattierten
+# Verkäufe; über alle Verkäufe gerechnet ist der erwartete Abschlag daher Anteil × Rabatt (11–15 %).
+OFFER_BANDS = (       # (Mitte der Preisstufe in €, Anteil mit Rabatt, üblicher Rabatt)
+    (5.0, 0.537, 0.222),      # unter 10 €
+    (15.0, 0.753, 0.200),     # 10–20 €
+    (27.5, 0.787, 0.182),     # 20–35 €
+    (47.5, 0.832, 0.143),     # 35–60 €
+    (80.0, 0.841, 0.136),     # ab 60 €
+)
+OFFER_MAX = 0.4               # Vinted erlaubt Preisvorschläge bis 40 % unter dem Preis
+
+
+def offer_discount(price: float, setting="auto") -> float:
+    """Erwarteter Abschlag (0 bis 0,4) vom angezeigten Preis eines verkauften Artikels.
+
+    setting: "auto" = laut Studie je nach Preis (zwischen den Preisstufen gleitend), sonst ein fester
+    Wert in Prozent (0 = nichts abziehen)."""
+    if setting in (None, "", "auto"):
+        pts = [(mid, share * disc) for mid, share, disc in OFFER_BANDS]
+        if price <= pts[0][0]:
+            return pts[0][1]
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            if price <= x1:
+                return y0 + (y1 - y0) * (price - x0) / (x1 - x0)
+        return pts[-1][1]
+    try:
+        return max(0.0, min(OFFER_MAX, float(setting) / 100))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def paid_price(price, setting="auto"):
+    """Geschätzt bezahlter Preis eines verkauften Artikels: angezeigter Preis minus üblicher Preisvorschlag."""
+    return round(price * (1 - offer_discount(price, setting)), 2) if price else price
+
 
 DEFECT_RE = re.compile(
     r"\b(defekt\w*|kaputt\w*|beschadigt|broken|for parts|ersatzteil\w*|bastler\w*|casse\w*|hs|rott[oa]|"
