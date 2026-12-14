@@ -108,7 +108,9 @@ Hintergrund lädt die Seite alle 5 Minuten und zeigt die Zahl neuer Deals im Tab
 
 **↻ Neue Deals suchen** fragt sofort die 10 Bereiche ab, in denen gerade am meisten Gewinn zu
 erwarten ist und in denen Vinted seit der letzten Abfrage Neues hat, vor allem anderen, aber im
-normalen Tempo. Ein Balken zeigt den Fortschritt, danach steht da z. B. „✓ 10 Bereiche abgefragt ·
+normalen Tempo. Ist oben ein **Bereich** gewählt (z. B. „Herren › Kleidung“), sucht der Knopf nur
+dort, und solange die Seite offen ist, fragt der Scanner die Bereiche darin zuerst ab. Das übrige
+Tempo geht wie sonst an alle anderen. Ein Balken zeigt den Fortschritt, danach steht da z. B. „✓ 10 Bereiche abgefragt ·
 740 neue Inserate · 3 neue Deals“. Vinted erneuert die Ergebnisse eines Bereichs nur etwa alle
 2 Minuten, ein zweiter Klick direkt danach bringt deshalb wenig.
 

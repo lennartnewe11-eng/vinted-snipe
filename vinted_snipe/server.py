@@ -188,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 f["hide_risky"] = g("hide_risky", "1") in ("1", "true")
                 f["similar_only"] = g("similar_only", "1") in ("1", "true")
                 if g("watch") == "1":          # Seite ist sichtbar: Schwerpunkt neue Inserate
-                    mk.watch()
+                    mk.watch(roots=f["roots"])
                 return mk.deals(f, limit=int(g("limit", "120")))
             self._run(run)
         elif u.path == "/api/v3/deals/round":
@@ -326,11 +326,12 @@ class Handler(BaseHTTPRequestHandler):
             self._run(run)
             return
         if u.path in ("/api/v3/run", "/api/v3/deals/round"):
-            self._body()
+            body = self._body()
             if self.app.mode != "markt":        # das alte Radar läuft: der Markt-Scanner steht
                 self._json(200, {"active": False, "total": 0, "off": True})
                 return
-            self._run(mk.deal_round)            # sofort die ergiebigsten Bereiche abfragen
+            roots = [str(r) for r in (body.get("roots") or []) if r]
+            self._run(lambda: mk.deal_round(roots=roots))   # sofort die ergiebigsten Bereiche abfragen
             return
         if u.path == "/api/search":
             def run():

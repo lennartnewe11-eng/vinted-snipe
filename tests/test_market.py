@@ -643,3 +643,44 @@ class DealFeedTest(unittest.TestCase):
         eng._tick()
         self.assertNotIn("check", calls)
         self.assertTrue(any(k.startswith("seg:") for k in calls))     # das Tempo geht an neue Inserate
+
+
+class DealAreaTest(unittest.TestCase):
+    """Ist auf der Deals-Seite ein Bereich gewählt, sucht der Scanner neue Deals vor allem dort."""
+
+    def engine(self):
+        store = MarketStore(":memory:")
+        eng = MarketEngine(store, FakeClient(), categories=lambda d: CATS)
+        eng.ensure_segments()
+        now = time.time()
+        for s in eng.segments.values():
+            s.last_poll, s.rate, s.polls = now - 600, 10.0, 20
+        eng.segments["1242"].vpi, eng.segments["3002"].vpi = 0.05, 0.5   # Elektronik wäre sonst zuerst dran
+        return eng, now
+
+    def test_round_only_in_selected_area(self):
+        eng, now = self.engine()
+        shoes = eng.segments["1242"].root
+        self.assertEqual(shoes, "Herren › Schuhe")
+        r = eng.deal_round(n=5, now=now, roots=[shoes])
+        self.assertEqual(eng.round["ids"], ["1242"])
+        self.assertEqual(r["roots"], [shoes])
+        eng.round = {}
+        eng.deal_round(n=5, now=now)                     # ohne Auswahl: alle, der ergiebigste zuerst
+        self.assertEqual(eng.round["ids"], ["3002", "1242"])
+
+    def test_open_page_with_area_polls_that_area_first(self):
+        eng, now = self.engine()
+        calls = []
+        eng._submit = lambda key, fn, *a: calls.append(key) or True
+        eng.budget_now = 30
+        eng._tick()
+        segs = [k for k in calls if k.startswith("seg:")]
+        self.assertEqual(segs[0], "seg:3002")
+        calls.clear()
+        eng.watch(roots=["Herren › Schuhe"])
+        self.assertEqual(eng.pulse()["focus_roots"], ["Herren › Schuhe"])
+        eng._tick()
+        segs = [k for k in calls if k.startswith("seg:")]
+        self.assertEqual(segs[0], "seg:1242")              # gewählter Bereich zuerst …
+        self.assertIn("seg:3002", segs)                    # … übriges Tempo wie sonst

@@ -522,7 +522,7 @@ function tickLive() {
   prog.hidden = !(rs && rs.active);
   if (rs && rs.active) {
     prog.firstElementChild.style.width = Math.round(100 * (rs.done || 0) / Math.max(1, rs.total)) + '%';
-    el.innerHTML = `<span class="dot busy"></span>Sucht neue Deals … <b>${rs.done || 0}</b> von ${rs.total} Bereichen abgefragt` +
+    el.innerHTML = `<span class="dot busy"></span>Sucht neue Deals${inArea(rs.roots)} … <b>${rs.done || 0}</b> von ${rs.total} Bereichen abgefragt` +
       (rs.done ? ` · ${num(rs.new)} neue Inserate · ${num(rs.deals || 0)} ${rs.deals === 1 ? 'neuer Deal' : 'neue Deals'}` : '');
     return;
   }
@@ -532,22 +532,24 @@ function tickLive() {
   else if (pulse.paused_for) { dot = 'warn'; txt = `Vinted bremst gerade – der Scanner pausiert noch ${pulse.paused_for} s`; }
   const when = lastLoad ? ` · aktualisiert ${ago(lastLoad / 1000)}` : '';
   const every = document.visibilityState === 'visible' ? ' · automatisch alle 30 s' : '';
-  const focus = pulse.focus ? ' · <span title="Solange diese Seite offen ist, fragt der Scanner öfter nach neuen Inseraten (einstellbar unter Einstellungen)">Schwerpunkt neue Inserate</span>' : '';
+  const focus = pulse.focus ? ` · <span title="Solange diese Seite offen ist, fragt der Scanner öfter nach neuen Inseraten${(pulse.focus_roots || []).length ? ' – im gewählten Bereich zuerst' : ''} (einstellbar unter Einstellungen)">Schwerpunkt neue Inserate${inArea(pulse.focus_roots)}</span>` : '';
   el.innerHTML = `<span class="dot ${dot}"></span>${esc(txt)}${when}${every}${focus}`;
 }
 setInterval(tickLive, 1000);
+const inArea = roots => (roots || []).length ? ` in ${esc(roots.join(', '))}` : '';
 async function startRound() {
   const btn = $('#dealRound');
   if (btn.disabled) return;
   btn.disabled = true; btn.textContent = 'Sucht …'; liveMsg = null;
   try {
-    let r = await api('/api/v3/deals/round', {});
+    const area = $('#root').value;                    // gewählter Bereich: nur dort suchen
+    let r = await api('/api/v3/deals/round', { roots: area ? [area] : [] });
     if (r.off) {
       await loadDeals();
       liveMsg = { until: Date.now() + 15000, html: '<span class="dot"></span>Der Markt-Scanner ist aus (unter Einstellungen → Scanner läuft das alte Radar).' };
     } else if (!r.total) {
       await loadDeals();
-      liveMsg = { until: Date.now() + 15000, html: '<span class="dot on"></span>Alles wurde gerade erst abgefragt. Vinted zeigt pro Bereich nur etwa alle 2 Min. Neues – der Scanner holt es automatisch, sobald es da ist.' };
+      liveMsg = { until: Date.now() + 15000, html: `<span class="dot on"></span>${area ? `In ${esc(area)} wurde` : 'Alles wurde'} gerade erst abgefragt. Vinted zeigt pro Bereich nur etwa alle 2 Min. Neues – der Scanner holt es automatisch, sobald es da ist.` };
     } else {
       roundState = r; tickLive();
       loadDeals();                                       // schon mal den aktuellen Stand zeigen
@@ -567,7 +569,7 @@ async function startRound() {
       roundState = null;
       const d = await loadDeals({ since: r.started - 1 });
       const nd = d ? d.n_since : 0;
-      liveMsg = { until: Date.now() + 20000, html: `<span class="dot on"></span>✓ ${num(r.done)} Bereiche abgefragt · ${num(r.new)} neue Inserate · <b>${nd ? `${num(nd)} ${nd === 1 ? 'neuer Deal' : 'neue Deals'}` : 'kein neuer Deal dabei'}</b>` };
+      liveMsg = { until: Date.now() + 20000, html: `<span class="dot on"></span>✓ ${num(r.done)} Bereiche${inArea(r.roots)} abgefragt · ${num(r.new)} neue Inserate · <b>${nd ? `${num(nd)} ${nd === 1 ? 'neuer Deal' : 'neue Deals'}` : 'kein neuer Deal dabei'}</b>` };
     }
   } catch (e) { showErr(e); }
   roundState = null;

@@ -261,6 +261,7 @@ class MarketEngine:
         self.last_split = 0.0
         self.last_boerse = 0.0
         self.watching_until = 0.0                      # Deals-Seite offen (Schwerpunkt neue Inserate)
+        self.watch_roots: list[str] = []               # dort gewählter Bereich (z. B. „Herren › Kleidung“)
         self.round: dict = {}                          # Deal-Runde (Knopf „Neue Deals suchen“)
         self.boerse = Boerse(store, cats=self.categories,
                              offer=lambda: self.config.get("offer_discount", "auto"),
@@ -522,14 +523,19 @@ class MarketEngine:
         self.last_watch = 0.0
 
     # ---------- Deals live ----------
-    def watch(self, now: float | None = None) -> None:
-        """Die Deals-Seite ist gerade offen (sichtbar): Tempo vor allem für neue Inserate."""
+    def watch(self, now: float | None = None, roots: list[str] | None = None) -> None:
+        """Die Deals-Seite ist gerade offen (sichtbar): Tempo vor allem für neue Inserate – ist dort ein
+        Bereich gewählt, vor allem in diesem Bereich."""
         self.watching_until = (now or time.time()) + WATCH_S
+        self.watch_roots = [r for r in (roots or []) if r]
+
+    def focus_roots(self, now: float) -> set[str]:
+        return set(self.watch_roots) if self.focus(now) else set()
 
     def focus(self, now: float) -> bool:
         return bool(self.config.get("deal_focus", True)) and now < self.watching_until
 
-    def deal_round(self, n: int = ROUND_SIZE, now: float | None = None) -> dict:
+    def deal_round(self, n: int = ROUND_SIZE, now: float | None = None, roots: list[str] | None = None) -> dict:
         """Sofort nach neuen Deals suchen: die Bereiche, in denen gerade am meisten Gewinn zu erwarten ist
         und bei denen Vinted schon Neues hat (letzter Abruf vor mindestens ~2 Min.), zuerst – innerhalb
         des Tempos, ohne die Schätzungen der Bereiche zu verfälschen."""
@@ -537,9 +543,10 @@ class MarketEngine:
         if self.round.get("active"):
             return self.round_status(now)
         skip = set(self.config.get("skip_segments") or [])
+        only = {r for r in (roots or []) if r}             # auf der Deals-Seite gewählter Bereich
         cands = []
         for s in list(self.segments.values()) + list(self.tq.values()):
-            if s.id in skip:
+            if s.id in skip or (only and s.root not in only):
                 continue
             dt = now - s.last_poll if s.last_poll else 3600.0
             if dt < REFRESH * 0.9:
@@ -547,7 +554,7 @@ class MarketEngine:
             cands.append((min(PER_PAGE, s.rate * dt / 60) * max(s.vpi, 0.0), s.id))
         ids = [sid for _, sid in sorted(cands, key=lambda x: -x[0])[:max(1, int(n))]]
         self.round = {"active": bool(ids), "started": now, "ids": ids, "sent": [], "done": 0, "new": 0,
-                      "total": len(ids), "ended": None if ids else now}
+                      "total": len(ids), "ended": None if ids else now, "roots": sorted(only)}
         self._wake.set()
         return self.round_status(now)
 
@@ -558,7 +565,7 @@ class MarketEngine:
         now = now or time.time()
         if r.get("active") and now - r["started"] > ROUND_MAX_S + 30:   # Scanner steht: nicht ewig „läuft“
             r["active"], r["ended"] = False, now
-        return {k: r.get(k) for k in ("active", "started", "ended", "total", "done", "new")}
+        return {k: r.get(k) for k in ("active", "started", "ended", "total", "done", "new", "roots")}
 
     def _round_poll(self, seg: Segment, r: dict) -> None:
         n = 0
@@ -692,8 +699,11 @@ class MarketEngine:
                 rate += 1
         # 4. Bereiche nach erwartetem Nutzen
         total = sum(s.polls for s in self.segments.values())
+        # Deals-Seite mit gewähltem Bereich offen: dessen Bereiche zuerst (sobald Vinted dort Neues hat),
+        # das übrige Tempo wie sonst
+        mine = self.focus_roots(now)
         cands = sorted(((s.expected_gain(now, total), s) for s in self.segments.values() if s.id not in skip),
-                       key=lambda x: -x[0])
+                       key=lambda x: (not (mine and x[1].root in mine and x[0] >= 0), -x[0]))
         for gain, seg in cands:
             if gain < 0 or rate >= budget:
                 break
@@ -997,7 +1007,7 @@ class MarketEngine:
                 "segments": len(self.segments), "targeted": len(self.tq),
                 "checks_min": sum(1 for t in self.checks_done if now - t < 60),
                 "new_hour": self.store.query("SELECT COUNT(*) FROM items WHERE first_seen >= ?", now - 3600)[0][0],
-                "last_error": err, "focus": self.focus(now), "round": self.round_status(now),
+                "last_error": err, "focus": self.focus(now), "focus_roots": sorted(self.focus_roots(now)), "round": self.round_status(now),
                 "login": self.client.login_active(), "db_mb": self.store.size_mb(), **c}
 
     def segment_table(self) -> list[dict]:
