@@ -486,7 +486,7 @@ function groupedHtml(items, emptyHtml) {
   const top = items.filter(i => i.top), rest = items.filter(i => !i.top);
   const st = window.lastStatus || {};
   const noFlameHint = st.logged_in ? 'Die Flamme bekommen nur wenige, sehr gefragte Inserate.'
-    : 'Ohne Vinted-Login liefert Vinted die Flamme meist nicht mit (Cookie unter <b>Profil &amp; Quellen</b>).';
+    : 'Ohne Vinted-Login liefert Vinted die Flamme meist nicht mit (Login unter <b>Profil &amp; Quellen</b>, standardmäßig aus – auf eigenes Risiko).';
   let out = top.length
     ? `<div class="group-head top">🔥 Gefragt &amp; unter 2 Std. online <span class="hint">${top.length} ${top.length === 1 ? 'Inserat' : 'Inserate'} · neueste zuerst</span></div>` + top.map(cardHtml).join('')
     : `<div class="group-head top">🔥 Gefragt &amp; unter 2 Std. online <span class="hint">Gerade keins. ${noFlameHint}</span></div>`;
@@ -607,7 +607,7 @@ async function loadFeed() {
     if (!st.active_sources.length) {
       grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Noch keine Quellen. Lege im Tab <b>Suche</b> Begriffe, Marken und Kategorien an und klicke „Als Feed-Quelle speichern“. Oder suche einfach etwas: Der Feed beobachtet deine letzten Suchen dann automatisch.</div>`;
     } else if (!items.length && v.only_flame && !st.flames_24h) {
-      grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Bisher hat Vinted bei keinem beobachteten Inserat die Flamme mitgeliefert.${st.logged_in ? ' Warte ein paar Runden ab – die Flamme bekommen nur wenige, sehr gefragte Inserate.' : ' Ohne Login zeigt Vinted sie in der Regel nicht an. Trage unter <b>Profil &amp; Quellen</b> dein Vinted-Cookie ein, oder nutze stattdessen „Nur gefragte“ (schnell viele Likes).'}</div>`;
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1">Bisher hat Vinted bei keinem beobachteten Inserat die Flamme mitgeliefert.${st.logged_in ? ' Warte ein paar Runden ab – die Flamme bekommen nur wenige, sehr gefragte Inserate.' : ' Ohne Login zeigt Vinted sie in der Regel nicht an. Nutze stattdessen „Nur gefragte“ (schnell viele Likes). Den Login kannst du unter <b>Profil &amp; Quellen</b> einschalten, auf eigenes Risiko (Kontosperrung möglich).'}</div>`;
     } else if (!items.length) {
       grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${st.last_cycle ? 'Gerade keine Treffer mit diesen Filtern. Senke den Mindestabstand zum Median, erhöhe den Höchstabstand oder erweitere den Zeitraum.' : 'Die erste Runde läuft. Die ersten Inserate erscheinen in wenigen Sekunden.'}</div>`;
     } else grid.innerHTML = groupedHtml(items, '');
@@ -796,7 +796,7 @@ function renderSearchResults() {
   const more = searchData.items_total > searchData.items.length ? ` (die besten ${fmtShort(searchData.items.length)} von ${fmtShort(searchData.items_total)} geladenen)` : '';
   $('#searchTitle').textContent = `${fmtShort(items.length)} Inserate${more} · ${searchData.label}`;
   const emptyTxt = v.only_flame
-    ? `Kein Inserat mit Flamme gefunden. ${(window.lastStatus || {}).logged_in ? 'Die Flamme bekommen nur wenige, sehr gefragte Inserate.' : 'Ohne Vinted-Login liefert Vinted die Flamme meist nicht mit. Trage unter <b>Profil &amp; Quellen</b> dein Vinted-Cookie ein.'}`
+    ? `Kein Inserat mit Flamme gefunden. ${(window.lastStatus || {}).logged_in ? 'Die Flamme bekommen nur wenige, sehr gefragte Inserate.' : 'Ohne Vinted-Login liefert Vinted die Flamme meist nicht mit. Den Login kannst du unter <b>Profil &amp; Quellen</b> einschalten, auf eigenes Risiko (Kontosperrung möglich).'}`
     : 'Keine Treffer mit diesen Filtern.';
   $('#searchGrid').innerHTML = groupedHtml(items.slice(0, 400), `<div class="empty" style="grid-column:1/-1">${emptyTxt}</div>`);
 }
