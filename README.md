@@ -87,7 +87,10 @@ sich nur die Oberfläche des Dienstes, mit einem Hinweis auf die andere Programm
   aus ganz „Herren › Kleidung“ verglichen; die Karte zeigt „… ähnliche Inserate in Herren ›
   Kleidung“). Bei **kleinen Marken** (unter 10 Inseraten in der Kategorie) und Artikeln **ohne Marke**
   dann mit anderen kleinen Marken und markenlosen Artikeln derselben Kategorie. Solche Deals tragen
-  den Hinweis „kleine Marke“ und zählen mit etwas weniger Sicherheit. Große Marken werden nie mit
+  den Hinweis „mit anderen Marken verglichen“ und zählen mit etwas weniger Sicherheit. „Klein“ heißt
+  dabei nur: wenige Inserate in genau dieser Kategorie – das kann auch C&A bei Mänteln sein. Die
+  Titel solcher Inserate sind oft allgemein („Veste cuir“, „Robe noire“), schau dir hier die Fotos
+  und die Vergleichsinserate auf der Karte besonders genau an. Große Marken werden nie mit
   fremden kleinen Marken bewertet – eine Zara-Jacke ist kein Maßstab für eine No-Name-Jacke.
 * Gibt es keine ähnlichen Inserate, schätzt das Tool nur **grob** nach Marke und Kategorie. Solche
   Deals sind standardmäßig ausgeblendet (Filter „Nur mit ähnlichen Inseraten verglichen“).

@@ -724,7 +724,7 @@ class CoverageTest(unittest.TestCase):
         idx = MarketIndex(self.ROOTS).build(rows + self.filler("", 2053, 500, 60), [], [], time.time())
         small = idx.value("Lederjacke Veste cuir", "Kleinmarke", 2053, "Gut")
         self.assertEqual((small.method, small.group), ("ähnlich", "tail"))
-        self.assertIn("kleine Marke", small.flags)
+        self.assertIn("mit anderen Marken verglichen", small.flags)
         self.assertGreater(small.median, 45)
         nobrand = idx.value("Veste cuir moto noire", "", 2053, "Gut")
         self.assertEqual((nobrand.method, nobrand.group), ("ähnlich", "tail"))  # ohne Marke: mit kleinen Marken

@@ -631,7 +631,7 @@ class MarketIndex:
                 v.flags.append("Zubehör?")
             conf *= KIND_CONF[kind]
             if kind == "tail" and b:
-                v.flags.append("kleine Marke")
+                v.flags.append("mit anderen Marken verglichen")
         else:
             self._coarse(v, b, brand, cat, cg, ratio)
             if not v.n:
