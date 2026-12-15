@@ -149,6 +149,19 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- Markenpanel: je Abruf der neuesten Inserate einer Marke (für die Börse)
+CREATE TABLE IF NOT EXISTS panel_polls (
+    brand_key TEXT NOT NULL,
+    ts        REAL NOT NULL,
+    n         INTEGER,                 -- Inserate auf der Seite
+    n_new     INTEGER,                 -- davon seit dem letzten Abruf neu
+    n_fresh   INTEGER,                 -- davon frisch eingestellt (höchstens 6 Std. alt)
+    rate      REAL,                    -- geschätzte neue Inserate der Marke pro Stunde
+    complete  INTEGER,                 -- 1: alle seit dem letzten Abruf gesehen, 0: Seite reichte nicht
+    prices    TEXT                     -- JSON [[Preis, Zustand], …] der frisch eingestellten
+);
+CREATE INDEX IF NOT EXISTS panel_polls_b ON panel_polls(brand_key, ts);
 """
 
 
@@ -172,6 +185,8 @@ class MarketStore:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(checks)")}
             if "reason" not in cols:          # ältere Datenbank
                 self._db.execute("ALTER TABLE checks ADD COLUMN reason TEXT")
+            if "panel" not in {r[1] for r in self._db.execute("PRAGMA table_info(items)")}:
+                self._db.execute("ALTER TABLE items ADD COLUMN panel INTEGER")   # Stichprobe des Markenpanels
 
     # ---------- Einstellungen ----------
     def get_setting(self, key, default=None):
@@ -210,8 +225,12 @@ class MarketStore:
                         # wieder gesehen: noch zu haben (eine "weg"-Markierung war falsch)
                         self._db.execute(
                             "UPDATE items SET last_seen=?, price=?, favs=?, "
-                            "status=CASE WHEN status='weg' THEN 'aktiv' ELSE status END WHERE id=?",
-                            (now, r["price"], r["favs"], r["id"]))
+                            "status=CASE WHEN status='weg' THEN 'aktiv' ELSE status END, "
+                            # zuerst nur übers Markenpanel gesehen (ohne Kategorie): Kategorie nachtragen
+                            "seg=CASE WHEN COALESCE(cat,0)=0 AND ?>0 THEN ? ELSE seg END, "
+                            "cat=CASE WHEN COALESCE(cat,0)=0 AND ?>0 THEN ? ELSE cat END WHERE id=?",
+                            (now, r["price"], r["favs"], r["cat"] or 0, r["seg"], r["cat"] or 0, r["cat"] or 0,
+                             r["id"]))
                 self._db.execute("COMMIT")
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -286,17 +305,28 @@ class MarketStore:
         return status
 
     def due_checks(self, now: float, limit: int = 20) -> list[dict]:
-        """Was als Nächstes nachgeprüft werden sollte: erst Verschwundene, dann fällige Stichproben."""
+        """Was als Nächstes nachgeprüft werden sollte: erst die Stichprobe des Markenpanels (sie ist die
+        Grundlage der Börse und genau so groß, wie das Tempo hergibt), dann Verschwundene, dann übrige
+        fällige Stichproben."""
+        queries = (
+            ("SELECT * FROM items WHERE panel IN (1,2) AND check_due IS NOT NULL AND check_due <= ? "
+             "AND status IN ('aktiv','unklar','weg') ORDER BY check_due LIMIT ?", True),
+            ("SELECT * FROM items WHERE status='weg' AND checked_at IS NULL ORDER BY COALESCE(value,0) DESC, "
+             "gone_at DESC LIMIT ?", False),
+            ("SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar') "
+             "ORDER BY check_due LIMIT ?", True),
+        )
+        out: list[dict] = []
+        seen: set[int] = set()
         with self.lock:
-            gone = self._db.execute(
-                "SELECT * FROM items WHERE status='weg' AND checked_at IS NULL ORDER BY COALESCE(value,0) DESC, "
-                "gone_at DESC LIMIT ?", (limit,)).fetchall()
-            out = [dict(r) for r in gone]
-            if len(out) < limit:
-                rows = self._db.execute(
-                    "SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar') "
-                    "ORDER BY check_due LIMIT ?", (now, limit - len(out))).fetchall()
-                out += [dict(r) for r in rows]
+            for q, with_now in queries:
+                if len(out) >= limit:
+                    break
+                args = (now, limit) if with_now else (limit,)
+                for r in self._db.execute(q, args).fetchall():
+                    if r["id"] not in seen and len(out) < limit:
+                        seen.add(r["id"])
+                        out.append(dict(r))
         return out
 
     def schedule_check(self, ids: list[int], at: float) -> None:
@@ -308,18 +338,70 @@ class MarketStore:
                 f"UPDATE items SET check_due=? WHERE checked_at IS NULL AND (check_due IS NULL OR check_due > ?) "
                 f"AND id IN ({','.join('?' * len(ids))})", (at, at, *ids))
 
+    # ---------- Markenpanel ----------
+    def put_panel_poll(self, bk: str, ts: float, n: int, n_new: int, n_fresh: int, rate: float | None,
+                       complete: bool, prices: list) -> None:
+        with self.lock:
+            self._db.execute("INSERT INTO panel_polls VALUES (?,?,?,?,?,?,?,?)",
+                             (bk, ts, n, n_new, n_fresh, rate, int(complete), json.dumps(prices)))
+
+    def panel_polls(self, since: float) -> list[tuple]:
+        """(brand_key, ts, n, n_new, n_fresh, rate, complete, prices_json)"""
+        with self.lock:
+            return self._db.execute("SELECT * FROM panel_polls WHERE ts >= ? ORDER BY ts", (since,)).fetchall()
+
+    def set_panel_sample(self, dues: list[tuple[int, float]]) -> None:
+        """Inserate in die Stichprobe des Markenpanels aufnehmen: Nachprüfung zum Zeitpunkt ``due``."""
+        if not dues:
+            return
+        with self.lock:
+            self._db.executemany("UPDATE items SET panel=1, check_due=? WHERE id=? AND checked_at IS NULL",
+                                 [(due, i) for i, due in dues])
+
+    def set_panel_flag(self, item_id: int, flag: int) -> None:
+        with self.lock:
+            self._db.execute("UPDATE items SET panel=? WHERE id=?", (flag, item_id))
+
+    def add_panel_outcome(self, item: dict, due: float, price: float, sold: int) -> None:
+        """Ausgang einer Panel-Stichprobe, der schon vor ihrem Termin feststeht (verkauft oder gelöscht –
+        das bleibt so): als Prüfung zum geplanten Alter speichern, damit die Verkaufsquoten stimmen."""
+        with self.lock:
+            self._db.execute("INSERT INTO checks VALUES (?,?,?,?,?,?,?,?)",
+                             (item["id"], due, (due - item["first_seen"]) / 3600, item["brand_key"], item["cat"],
+                              price, sold, "panel"))
+
+    def panel_checks(self, since: float) -> list[tuple]:
+        """(brand_key, age_h, sold, price, ts, item_id, cond) der Panel-Stichprobe."""
+        with self.lock:
+            return self._db.execute(
+                "SELECT c.brand_key, c.age_h, c.sold, c.price, c.ts, c.item_id, s.cond FROM checks c "
+                "LEFT JOIN sales s ON s.id = c.item_id WHERE c.reason='panel' AND c.ts >= ?", (since,)).fetchall()
+
+    def brand_counts(self, since: float, limit: int = 2000) -> list[tuple[str, str, int]]:
+        """(brand_key, Markenname, Anzahl) der zuletzt gesehenen Inserate, häufigste zuerst."""
+        with self.lock:
+            return self._db.execute(
+                "SELECT brand_key, MAX(brand), COUNT(*) c FROM items WHERE first_seen >= ? AND brand_key != '' "
+                "GROUP BY brand_key ORDER BY c DESC LIMIT ?", (since, limit)).fetchall()
+
+    def recent_of_brand(self, bk: str, limit: int = 3) -> list[int]:
+        with self.lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT id FROM items WHERE brand_key=? AND status='aktiv' ORDER BY first_seen DESC LIMIT ?",
+                (bk, limit))]
+
     def has_due(self, now: float) -> bool:
         with self.lock:
             return bool(self._db.execute(
                 "SELECT 1 FROM items WHERE (status='weg' AND checked_at IS NULL) OR "
-                "(check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar')) LIMIT 1",
+                "(check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar','weg')) LIMIT 1",
                 (now,)).fetchone())
 
     def expire_checks(self, now: float, max_late_h: float = 12) -> int:
         """Stichproben, die wir nicht rechtzeitig geschafft haben, verfallen lassen."""
         with self.lock:
-            return self._db.execute("UPDATE items SET check_due=NULL WHERE check_due < ? AND status != 'unklar'",
-                                    (now - max_late_h * 3600,)).rowcount
+            return self._db.execute("UPDATE items SET check_due=NULL WHERE check_due < ? AND status != 'unklar' "
+                                    "AND COALESCE(panel,0)=0", (now - max_late_h * 3600,)).rowcount
 
     def top(self, since: float, limit: int = 600, min_profit: float = -1e9) -> list[dict]:
         with self.lock:
@@ -332,6 +414,7 @@ class MarketStore:
         with self.lock:
             rows = self._db.execute(
                 "SELECT * FROM items WHERE status='aktiv' AND first_seen >= ? AND (scored_at IS NULL OR scored_at < ?) "
+                "AND COALESCE(cat,0) != 0 "
                 "ORDER BY first_seen DESC LIMIT ?", (since, older_than, limit)).fetchall()
         return [dict(r) for r in rows]
 
@@ -343,7 +426,7 @@ class MarketStore:
             return self._db.execute(
                 "SELECT id, brand_key, cat, cond, title, price_first, "
                 "status='weg' AND gone_at - first_seen < 172800 FROM items WHERE first_seen >= ? "
-                "ORDER BY first_seen DESC LIMIT ?", (since, limit)).fetchall()
+                "AND COALESCE(cat,0) != 0 ORDER BY first_seen DESC LIMIT ?", (since, limit)).fetchall()
 
     def sales_since(self, since: float) -> list[dict]:
         with self.lock:
@@ -390,7 +473,9 @@ class MarketStore:
         cutoff = now - keep_days * 86400
         with self.lock:
             self.archive(cutoff)
-            n = self._db.execute("DELETE FROM items WHERE first_seen < ?", (cutoff,)).rowcount
+            # Inserate mit ausstehender Nachprüfung (Stichproben bis 7 Tage) bleiben bis dahin
+            n = self._db.execute("DELETE FROM items WHERE first_seen < ? AND (check_due IS NULL OR first_seen < ?)",
+                                 (cutoff, now - 9 * 86400)).rowcount
             # Bilder nur so lange behalten, wie ein Inserat noch ein Deal werden kann (spart Platz)
             self._db.execute("UPDATE items SET image=NULL WHERE first_seen < ? AND image IS NOT NULL "
                              "AND (profit IS NULL OR profit <= 0)", (now - 12 * 3600,))
@@ -406,7 +491,7 @@ class MarketStore:
                 "WHERE first_seen < ? AND (status != 'aktiv' OR checked_at IS NOT NULL)", (before,)).rowcount
 
     # ---------- Sichern und Exportieren ----------
-    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings", "tickers", "ticks")
+    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings", "tickers", "ticks", "panel_polls")
 
     def backup(self, dest_dir, full: bool = False, keep: int = 14, now: float | None = None) -> dict:
         """Sicherung in eine eigene Datei. Standard: nur die dauerhaften Daten (Verkäufe, Prüfungen,

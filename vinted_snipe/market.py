@@ -19,6 +19,10 @@ Wie er arbeitet
   Konsolen“ → Konsolen, Spiele, Zubehör). Die Inserate bekommen so genauere Kategorien – wichtig für die
   Börse. Dazu fragt der Scanner die wichtigsten Börsen-Werte gezielt ab (Marke + Modell in ihrer
   Kategorie), damit es für sie mehr Daten und mehr erkannte Verkäufe gibt.
+* **Markenpanel.** Für die Börse fragt er die häufigsten Marken (Standard 150) im festen Takt über
+  Vinteds Markenfilter ab und prüft von jeder Marke gleich viele zufällig gewählte Inserate nach
+  6 Std. bis 7 Tagen nach (``panel``). So entstehen je Marke Uploads pro Tag, Angebotspreise,
+  Verkaufsquote und Verkaufspreise, unabhängig davon, wo der Scanner gerade nach Deals sucht.
 """
 
 from __future__ import annotations
@@ -35,10 +39,11 @@ from pathlib import Path
 from .mstore import MarketStore
 from .radar import SourceClock, disappeared
 from .scraper import PER_PAGE, SearchQuery, VintedError
-from .valuation import MarketIndex, assess, brand_key, buyer_fee, paid_price
+from .valuation import MarketIndex, assess, brand_key, buyer_fee, cond_group, paid_price
 from .analysis import normalize
 from .boerse import REFRESH_EVERY as BOERSE_EVERY, Boerse
 from .words import is_junk, is_kids
+from . import panel as P
 
 # Welche Teile des Katalogs gescannt werden: bei Mode die Unterkategorien (Jacken, Sneaker …),
 # sonst die Bereiche darunter. Kinderkleidung bleibt außen vor (wenig Wiederverkaufswert).
@@ -78,6 +83,10 @@ DEFAULT_CONFIG = {
     "ticker_share": 0.12,    # Anteil für gezielte Abfragen der wichtigsten Börsen-Werte
     "watch_auto": 25,        # so viele Börsen-Produkte (die umsatzstärksten) gezielt abfragen, dazu deine Merkliste
     "deal_focus": True,      # solange die Deals-Seite offen ist: Tempo vor allem für neue Inserate
+    "panel": True,           # Markenpanel: feste Stichprobe je Marke für die Börse
+    "panel_size": 150,       # so viele Marken (die häufigsten) …
+    "panel_extra": [],       # … dazu diese (Markennamen)
+    "panel_share": 0.15,     # Anteil der Anfragen für die Abrufe der Panel-Marken
 }
 
 ROUND_SIZE = 10              # Deal-Runde: so viele der ergiebigsten Bereiche sofort abfragen
@@ -226,7 +235,7 @@ class MarketEngine:
         self.segments: dict[str, Segment] = {}
         self.index = MarketIndex()
         self._index_lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(3, thread_name_prefix="markt")
+        self.pool = ThreadPoolExecutor(4, thread_name_prefix="markt")   # 3 Abrufe + 1 Rechenauftrag
         self.inflight: set[str] = set()
         self._inflight_lock = threading.Lock()
         self._stop = threading.Event()
@@ -268,6 +277,16 @@ class MarketEngine:
         self.watching_until = 0.0                      # Deals-Seite offen (Schwerpunkt neue Inserate)
         self.watch_roots: list[str] = []               # dort gewählter Bereich (z. B. „Herren › Kleidung“)
         self.round: dict = {}                          # Deal-Runde (Knopf „Neue Deals suchen“)
+        # Markenpanel (Börse): feste Stichprobe je Marke
+        self.panel_brands: list[dict] = list(store.get_setting("panel_brands") or [])
+        self.panel_segs: dict[str, Segment] = {}
+        self._saved_panel: dict = {}
+        self.panel_done: list[float] = []
+        self.last_panel_pick = 0.0
+        self.id_learn: list[int] = []                  # Inserate, deren Seite die Marken-ID verrät
+        self._id_rate: tuple[float, float] = (0.0, 0.0)
+        self.max_id = 0                                # höchste gesehene Inserats-ID (≈ jetzt auf Vinted)
+        self._panel_cache: tuple[float, list] | None = None
         self.boerse = Boerse(store, cats=self.categories,
                              offer=lambda: self.config.get("offer_discount", "auto"),
                              ratio=lambda: self.index.ratio_all if self.index.built else 0.85,
@@ -309,6 +328,16 @@ class MarketEngine:
                 v = max(0.0, min(0.4, float(v)))
             elif k == "watch_auto":
                 v = max(0, min(100, int(v or 0)))
+            elif k == "panel":
+                v = v not in (False, 0, "0", "false", "False", "")
+            elif k == "panel_size":
+                v = max(0, min(500, int(v or 0)))
+            elif k == "panel_share":
+                v = max(0.0, min(0.5, float(v)))
+            elif k == "panel_extra":
+                if isinstance(v, str):
+                    v = v.split(",")
+                v = [x.strip() for x in (v or []) if str(x).strip()][:100]
             cfg[k] = v
         self.config = cfg
         self.store.set_setting("config", cfg)
@@ -319,6 +348,8 @@ class MarketEngine:
             self.last_boerse = 0.0
         if "watch_auto" in changes:
             self.last_watch = 0.0
+        if {"panel", "panel_size", "panel_extra"} & set(changes):
+            self.last_panel_pick = 0.0
         self._wake.set()
         return cfg
 
@@ -372,6 +403,7 @@ class MarketEngine:
             if s.id in saved:
                 s.load(saved[s.id])
         self._saved_tq = {k: v for k, v in saved.items() if k.startswith("t:")}
+        self._saved_panel = {k: v for k, v in saved.items() if k.startswith("b:")}
         self.segments = {s.id: s for s in segs}
         roots = {s.base: s.root for s in segs}
         self.index.cat_root = roots
@@ -390,6 +422,8 @@ class MarketEngine:
             st = {k: s.state() for k, s in self.segments.items()}
             st.update(self._saved_tq)
             st.update({k: s.state() for k, s in self.tq.items()})
+            st.update(self._saved_panel)
+            st.update({k: s.state() for k, s in self.panel_segs.items()})
             self.store.set_setting("segments", st)
         if len(self.brand_ids) != self._brand_ids_saved:
             self.store.set_setting("brand_ids", self.brand_ids)
@@ -433,6 +467,8 @@ class MarketEngine:
                 extra["brand_ids[]"] = [str(q["brand"])]
             lo = max(float(cfg["min_price"] or 0), float(q.get("price_min") or 0)) or None
             hi = q.get("price_max") or cfg["max_price"] or None
+            if q.get("panel"):
+                lo = hi = None                 # Markenpanel: alle Preise, sonst wären die Kurse verzerrt
             return SearchQuery(text=q.get("text") or "", domain=cfg["domain"], price_from=lo, price_to=hi,
                                extra_params=extra)
         return SearchQuery(domain=cfg["domain"], price_from=cfg["min_price"] or None,
@@ -526,6 +562,138 @@ class MarketEngine:
         self.boerse.refresh()
         self.boerse.overview()               # gleich vorrechnen: Oberfläche und Merkliste sind dann schnell
         self.last_watch = 0.0
+
+    # ---------- Markenpanel (Börse) ----------
+    def panel_on(self) -> bool:
+        return bool(self.config.get("panel", True)) and (int(self.config.get("panel_size") or 0) > 0
+                                                         or bool(self.config.get("panel_extra")))
+
+    def refresh_panel(self, now: float | None = None) -> None:
+        """Panel-Marken auswählen (die häufigsten, dazu deine eigenen) und ihre Abfragen anlegen. Fehlt die
+        Marken-ID, wird sie über die Seite eines Inserats der Marke gelernt (eine Anfrage je Marke)."""
+        now = now or time.time()
+        self.last_panel_pick = now
+        if not self.panel_on():
+            self.panel_segs = {}
+            return
+        counts = self.store.brand_counts(now - 7 * 86400)
+        brands = P.choose_brands(counts, int(self.config.get("panel_size") or 0), self.panel_brands,
+                                 list(self.config.get("panel_extra") or []))
+        self.panel_brands = brands
+        self.store.set_setting("panel_brands", brands)
+        segs: dict[str, Segment] = {}
+        learn: list[int] = []
+        for b in brands:
+            bid = self.brand_ids.get(b["key"])
+            if not bid:
+                learn += self.store.recent_of_brand(b["key"], 2)
+                continue
+            sid = "b:" + b["key"]
+            seg = self.panel_segs.get(sid)
+            if seg is None:
+                seg = Segment({"id": 0, "path": "Markenpanel", "depth": 0}, base=0)
+                seg.id, seg.rate = sid, 5.0
+                if sid in self._saved_panel:
+                    seg.load(self._saved_panel[sid])
+            seg.label, seg.root = b["name"], "Markenpanel"
+            seg.query = {"brand": bid, "panel": b["key"]}
+            segs[sid] = seg
+        self.panel_segs = segs
+        self.id_learn = learn[:400]
+        self._panel_cache = None
+
+    def panel_interval(self, budget: float) -> float:
+        """Sekunden zwischen zwei Abrufen derselben Marke: alle Panel-Marken im Takt des Panel-Anteils."""
+        per_min = max(0.2, budget * float(self.config.get("panel_share", 0.15)))
+        return max(P.MIN_INTERVAL, len(self.panel_segs) / per_min * 60)
+
+    def id_rate(self) -> float:
+        """Wie viele Inserats-IDs Vinted gerade pro Sekunde vergibt (letzte 2 Std., alle 10 Min. neu)."""
+        rate, ts = self._id_rate
+        if time.time() - ts > 600 or not rate:
+            try:
+                rate = self.boerse.id_clock().recent_rate()
+            except Exception:
+                rate = 150.0
+            self._id_rate = (rate, time.time())
+        return rate
+
+    def poll_brand(self, seg: Segment) -> int:
+        """Neueste Inserate einer Panel-Marke: Upload-Menge, Angebotspreise und Stichprobe für Verkäufe."""
+        now = time.time()
+        q = self.query_for(seg)
+        _, prev = self.store.get_snapshot(seg.id)
+        prev_set = set(prev)
+        listings, _ = self.client.fetch_page(q, 1)
+        now = time.time()
+        rows = []
+        for l in listings:
+            if l.price <= 0 or l.currency not in ("", "EUR"):
+                continue
+            brand = "" if normalize(l.brand) == normalize(l.title) else l.brand
+            rows.append({"id": l.id, "title": l.title, "brand": brand, "brand_key": brand_key(brand),
+                         "seg": seg.id, "cat": 0, "size": l.size, "cond": l.condition, "price": l.price,
+                         "fee": round(l.total_price - l.price, 2) if l.total_price else buyer_fee(l.price),
+                         "image": l.image, "favs": l.favourites, "business": int(l.business_seller)})
+        ids = [r["id"] for r in rows]
+        if ids:
+            self.max_id = max(self.max_id, max(ids))
+        self.store.upsert(rows, now)
+        if prev:
+            self.store.mark_gone(disappeared(prev, ids), now)
+        self.store.put_snapshot(seg.id, ids, now)
+        id_rate = self.id_rate()
+        top = self.max_id or (max(ids) if ids else 0)
+        dt = now - seg.last_poll if seg.last_poll and prev else None
+        new = [r for r in rows if r["id"] not in prev_set] if prev else list(rows)
+        complete = bool(prev) and len(rows) - len(new) >= 3
+        # frisch eingestellt: ID höchstens FRESH_H Stunden unter der neuesten bekannten (sonst hochgeschoben)
+        age_h = {r["id"]: max(0.0, (top - r["id"]) / id_rate / 3600) for r in rows}
+        fresh = [r for r in new if age_h[r["id"]] <= P.FRESH_H]
+        if complete and dt:
+            counted = [r["id"] for r in new if age_h[r["id"]] * 3600 <= dt + 600]
+        else:
+            counted = [r["id"] for r in fresh]
+        rate = P.poll_rate(ids, counted, dt, id_rate, complete)
+        self.store.put_panel_poll(seg.query.get("panel") or seg.id[2:], now, len(rows), len(new), len(fresh), rate,
+                                  complete, [[r["price"], cond_group(r["cond"])] for r in fresh])
+        # Stichprobe: gleich viele je Marke und Tag, so viele, wie das Tempo für Nachprüfungen hergibt
+        checks_day = self.budget_now * self.config["check_share"] * 1440 * P.CHECK_PART
+        polls_day = 86400 / self.panel_interval(self.budget_now)
+        k = P.sample_count(checks_day, len(self.panel_segs), polls_day, len(fresh))
+        if k:
+            pick = random.sample(fresh, k)
+            self.store.set_panel_sample([(r["id"], now + random.choice(P.SAMPLE_AGES_H) * 3600) for r in pick])
+        if rate is not None:
+            seg.rate = 0.7 * seg.rate + 0.3 * rate / 60 if seg.polls else rate / 60
+        seg.polls += 1
+        seg.items += len(new)
+        seg.last_poll = now
+        self.panel_done.append(now)
+        self.panel_done = [t for t in self.panel_done if now - t < 300]
+        return len(new)
+
+    def panel_overview(self) -> dict:
+        """Kennzahlen je Panel-Marke für die Börse (höchstens alle 5 Min. neu berechnet)."""
+        now = time.time()
+        if self._panel_cache and now - self._panel_cache[0] < 300:
+            rows = self._panel_cache[1]
+        else:
+            since = now - 31 * 86400
+            rows = P.stats(self.store.panel_polls(since), self.store.panel_checks(since), self.panel_brands, now,
+                           self.index.ratio_all if self.index.built else 0.85,
+                           self.config.get("offer_discount", "auto"), self.boerse.cond())
+            self._panel_cache = (now, rows)
+        missing = sum(1 for b in self.panel_brands if b["key"] not in self.brand_ids)
+        # Takt und Stichprobe für das ganze Panel (auch Marken, deren ID noch gelernt wird)
+        n = max(1, len(self.panel_brands))
+        per_min = max(0.2, self.budget_now * float(self.config.get("panel_share", 0.15)))
+        interval = max(P.MIN_INTERVAL, n / per_min * 60) if self.panel_brands else None
+        checks_day = self.budget_now * self.config["check_share"] * 1440 * P.CHECK_PART
+        return {"on": self.panel_on(), "brands": rows, "n_brands": len(self.panel_brands), "n_active": len(self.panel_segs),
+                "missing_ids": missing, "interval_s": round(interval) if interval else None,
+                "checks_brand_day": round(checks_day / n, 1), "picked": self.last_panel_pick or None,
+                "generated": now}
 
     # ---------- Deals live ----------
     def watch(self, now: float | None = None, roots: list[str] | None = None) -> None:
@@ -625,9 +793,12 @@ class MarketEngine:
         self.ceiling_until = now + 3600
         self.throttle_count += 1
 
-    def _submit(self, key: str, fn, *args) -> bool:
+    def _submit(self, key: str, fn, *args, local: bool = False) -> bool:
+        """Auftrag im Hintergrund starten. Höchstens 3 Vinted-Abrufe gleichzeitig; reine Rechenaufträge
+        (local=True) zählen nicht mit, damit sie nicht hinter den Abrufen verhungern."""
         with self._inflight_lock:
-            if key in self.inflight or len(self.inflight) >= 3:
+            busy = sum(1 for k in self.inflight if not k.startswith("local:"))
+            if key in self.inflight or (not local and busy >= 3):
                 return False
             self.inflight.add(key)
 
@@ -679,7 +850,7 @@ class MarketEngine:
         fc = FOCUS if self.focus(now) else {"check": 1.0, "deep": 1.0, "ticker": 1.0}
         # 1. Nachprüfungen (Verkäufe erkennen, Top-Deals bestätigen) – ihr Anteil am Tempo
         recent_checks = sum(1 for t in self.checks_done if now - t < 60)
-        backlog = bool(self.verify) or self.store.has_due(now)
+        backlog = bool(self.verify) or bool(self.id_learn) or self.store.has_due(now)
         if recent_checks < budget * cfg["check_share"] * fc["check"] and rate < budget and backlog:
             self._submit("check", self.check_some)
         # 2. Tiefe Abrufe: Inserate länger beobachten, damit auch spätere Verkäufe auffallen
@@ -702,6 +873,26 @@ class MarketEngine:
             gain, q = max(((q.expected_gain(now, tot), q) for q in self.tq.values()), key=lambda x: x[0])
             if gain >= 0 and self._submit("seg:" + q.id, self.poll_segment, q):
                 rate += 1
+        # 3b. Markenpanel (Börse): neueste Inserate jeder Panel-Marke im festen Takt
+        if self.panel_on():
+            missing = any(b["key"] not in self.brand_ids for b in self.panel_brands)
+            if now - self.last_panel_pick > P.PICK_EVERY or (missing and not self.id_learn
+                                                              and now - self.last_panel_pick > 600):
+                # erst als erledigt merken, wenn der Auftrag angenommen wurde (sonst 6 Std. kein Panel)
+                if self._submit("local:panel_pick", self.refresh_panel, now, local=True):
+                    self.last_panel_pick = now
+            recent_p = sum(1 for t in self.panel_done if now - t < 60)
+            share = float(cfg.get("panel_share", 0.15)) * fc["ticker"]
+            if self.panel_segs and recent_p < budget * share and rate < budget:
+                every = self.panel_interval(budget)
+                due = [(now - s.last_poll) / every if s.last_poll else 9.0 for s in self.panel_segs.values()]
+                best = max(range(len(due)), key=lambda i: due[i])
+                if due[best] >= 1.0:
+                    seg = list(self.panel_segs.values())[best]
+                    if self._submit("seg:" + seg.id, self.poll_brand, seg):
+                        rate += 1
+        elif self.panel_segs:
+            self.panel_segs = {}
         # 4. Bereiche nach erwartetem Nutzen
         total = sum(s.polls for s in self.segments.values())
         # Deals-Seite mit gewähltem Bereich offen: dessen Bereiche zuerst (sobald Vinted dort Neues hat),
@@ -770,6 +961,8 @@ class MarketEngine:
             rows.append(d)
         new_ids = set(self.store.upsert(rows, now))
         cur = [l.id for l in fetched]
+        if cur:
+            self.max_id = max(self.max_id, max(cur))
         if prev:
             self.store.mark_gone(disappeared(prev, cur), now)
         self.store.put_snapshot(seg.id, cur, now)
@@ -860,7 +1053,8 @@ class MarketEngine:
     def sample_prob(self, now: float) -> float:
         """Stichprobe so groß, wie das Tempo für Nachprüfungen hergibt."""
         per_hour = sum(k for t, k in self.inserts if now - t < 3600) or 1500
-        checks_per_hour = self.budget_now * self.config["check_share"] * 60 * 0.5   # Hälfte für Stichproben
+        part = 0.25 if self.panel_on() else 0.5     # sonst die Hälfte für Stichproben, mit Panel ein Viertel
+        checks_per_hour = self.budget_now * self.config["check_share"] * 60 * part
         return max(0.01, min(0.5, checks_per_hour / per_hour))
 
     # ---------- Nachprüfen ----------
@@ -872,12 +1066,19 @@ class MarketEngine:
             if cand and cand["status"] == "aktiv" and (not cand["checked_at"] or now - cand["checked_at"] > 900):
                 item = cand
                 break
+        while item is None and self.id_learn:          # Marken-ID für das Markenpanel
+            cand = self.store.get(self.id_learn.pop(0))
+            if cand and cand["status"] == "aktiv" and cand["brand_key"] not in self.brand_ids:
+                item, reason = cand, "marke"
         if item is None:
             due = self.store.due_checks(now, limit=1)
             if not due:
                 return
             item = due[0]
-            reason = ("weg" if item["status"] == "weg" else "erneut" if item["status"] == "unklar" or item["checked_at"]
+            panel_due = item.get("panel") == 2 or (item.get("panel") and item.get("check_due")
+                                                   and item["check_due"] <= now + 60)
+            reason = ("weg" if item["status"] == "weg" and not panel_due else "erneut" if item["status"] == "unklar"
+                      else "panel" if panel_due else "erneut" if item["checked_at"]
                       else "deal" if (item["profit"] or 0) >= 10 else "stichprobe")
         url = f"https://www.{_host(self.config['domain'])}/items/{item['id']}"
         d = self.client.fetch_item(url)
@@ -885,7 +1086,19 @@ class MarketEngine:
                 and item["brand_key"] not in self.brand_ids:
             self.brand_ids[item["brand_key"]] = str(d.brand_id)     # für gezielte Abfragen per Markenfilter
         fast = item["status"] == "weg" and item.get("gone_at") and item["gone_at"] - item["first_seen"] < 6 * 3600
-        self.store.record_check(item, d, time.time(), fast=bool(fast), reason=reason)
+        t = time.time()
+        status = self.store.record_check(item, d, t, fast=bool(fast), reason=reason)
+        due = item.get("check_due")
+        if reason == "panel":
+            # „unklar“ (Kauf läuft vermutlich): die Nachprüfung zählt erst, wenn der Ausgang feststeht
+            self.store.set_panel_flag(item["id"], 2 if status == "unklar" else 1)
+        elif item.get("panel") and due and due > t:
+            # Panel-Stichprobe vor ihrem Termin geprüft (z. B. weil sie aus der Liste verschwand)
+            if status in ("verkauft", "entfernt"):     # bleibt so: Ausgang gilt auch zum geplanten Alter
+                self.store.add_panel_outcome(item, due, d.price or item["price"] if d else item["price"],
+                                             1 if status == "verkauft" else -1)
+            else:                                       # noch offen: Termin bleibt
+                self.store.set_panel_sample([(item["id"], due)])
         self.checks_done.append(time.time())
         self.checks_done = [t for t in self.checks_done if now - t < 300]
 
@@ -893,7 +1106,7 @@ class MarketEngine:
     def rebuild_index(self) -> None:
         now = time.time()
         idx = MarketIndex(dict(self.index.cat_root))
-        sales = self.store.sales_since(now - 90 * 86400)
+        sales = [x for x in self.store.sales_since(now - 90 * 86400) if x.get("cat")]
         offer = self.config.get("offer_discount", "auto")
         base = self.base_of
         for s in sales:
@@ -1019,7 +1232,9 @@ class MarketEngine:
                 "checks_min": sum(1 for t in self.checks_done if now - t < 60),
                 "new_hour": self.store.query("SELECT COUNT(*) FROM items WHERE first_seen >= ?", now - 3600)[0][0],
                 "last_error": err, "focus": self.focus(now), "focus_roots": sorted(self.focus_roots(now)), "round": self.round_status(now),
-                "login": self.client.login_active(), "db_mb": self.store.size_mb(), **c}
+                "login": self.client.login_active(), "db_mb": self.store.size_mb(),
+                "panel": {"on": self.panel_on(), "brands": len(self.panel_segs),
+                          "polls_min": sum(1 for t in self.panel_done if now - t < 60)}, **c}
 
     def segment_table(self) -> list[dict]:
         now = time.time()

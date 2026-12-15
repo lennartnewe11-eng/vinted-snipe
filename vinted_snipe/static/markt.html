@@ -33,7 +33,8 @@ header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bo
 .hwrap { max-width: 1440px; margin: 0 auto; padding: 10px 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
 h1 small { font-weight: 500; color: var(--text-secondary); font-size: 13px; margin-left: 4px; }
-nav { display: flex; gap: 2px; }
+nav { display: flex; gap: 2px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+nav a { white-space: nowrap; }
 nav a { text-decoration: none; color: var(--text-secondary); padding: 6px 11px; border-radius: 8px; cursor: pointer; }
 nav a.on { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
 nav a.old { font-size: 12px; }
@@ -273,7 +274,7 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
     <div class="idx" id="bxIdx"></div>
     <div class="bar">
       <input type="search" id="bxQ" placeholder="Suchen, z. B. Dunk, Levi's 501, PlayStation" aria-label="Wert suchen">
-      <div class="seg" id="bxKind"><button data-k="produkt" class="on">Produkte</button><button data-k="marke">Marken</button><button data-k="pinned">★ Merkliste</button><button data-k="eigen">Eigene</button></div>
+      <div class="seg" id="bxKind"><button data-k="panel" class="on" title="Feste Stichprobe je Marke: Uploads, Preise, Verkaufsquote">Markenpanel</button><button data-k="produkt">Produkte</button><button data-k="marke">Marken</button><button data-k="pinned">★ Merkliste</button><button data-k="eigen">Eigene</button></div>
       <label class="f">Bereich <select id="bxRoot"><option value="">alle</option></select></label>
       <label class="f">Sortieren <select id="bxSort">
         <option value="turnover">Umsatz</option>
@@ -287,7 +288,7 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
       <button class="btn" id="bxNew">+ Eigener Wert</button>
       <span class="small" id="bxStatus"></span>
     </div>
-    <div class="panel"><div id="bxTable"></div></div>
+    <div class="panel"><div id="bxTable" style="overflow-x:auto"></div></div>
     <div class="note" style="margin-top:16px">
       <b>Wie die Kurse entstehen.</b> Aus allen Inseraten, die der Scanner sieht, sucht die Börse Werte: <b>Produkte</b> (Marke + Modell in einer Kategorie, z. B. „Nike Dunk Low · Sneaker“) und <b>Marken</b> je Kategorie. Für jeden Wert wird jeden Tag ein Preis aus den Angebotspreisen frisch eingestellter Inserate (mit dem gemessenen Verhältnis von Verkaufs- zu Angebotspreis umgerechnet) und aus den erkannten Verkäufen gebildet. Verkäufe zählen dreifach. Alle Preise werden auf den Zustand „sehr gut“ umgerechnet, Ausreißer fallen weg. Der <b>Kurs</b> glättet diese Tagespreise: Tage mit vielen Daten zählen mehr, einzelne Ausreißertage verschieben ihn kaum. Die <b>Indizes</b> (Start 100) fassen die Kursänderungen der Marken-Werte zusammen, gewichtet nach Umsatz. Die Tageswerte werden dauerhaft gespeichert und mit gesichert.
     </div>
@@ -730,6 +731,11 @@ async function loadSettings() {
     row('Börse: gezielte Abfragen', `<select data-k="watch_auto">${[[0, 'aus'], [10, 'die 10 umsatzstärksten Produkte'], [25, 'die 25 umsatzstärksten Produkte'], [50, 'die 50 umsatzstärksten Produkte']].map(([v, l]) => `<option value="${v}" ${+c.watch_auto === v ? 'selected' : ''}>${l}</option>`).join('')}</select> und deine Merkliste,
       <select data-k="ticker_share">${[[0.06, '6 %'], [0.12, '12 %'], [0.2, '20 %']].map(([v, l]) => `<option value="${v}" ${+c.ticker_share === v ? 'selected' : ''}>${l}</option>`).join('')}</select> der Anfragen`,
       'Der Scanner sucht diese Werte zusätzlich gezielt bei Vinted (Marke + Modell in ihrer Kategorie). Das bringt mehr Daten und mehr erkannte Verkäufe je Wert – die Kurse werden genauer.'),
+    row('Markenpanel (Börse)', `<label class="check"><input type="checkbox" data-k="panel" ${c.panel !== false ? 'checked' : ''}> an</label>
+      · <select data-k="panel_size">${[[50, 'die 50'], [100, 'die 100'], [150, 'die 150'], [250, 'die 250']].map(([v, l]) => `<option value="${v}" ${+c.panel_size === v ? 'selected' : ''}>${l} häufigsten Marken</option>`).join('')}</select>
+      · <select data-k="panel_share">${[[0.1, '10 %'], [0.15, '15 %'], [0.25, '25 %']].map(([v, l]) => `<option value="${v}" ${+c.panel_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>
+      <div style="margin-top:6px">dazu diese Marken: <input type="text" data-k="panel_extra" value="${esc((c.panel_extra || []).join(', '))}" placeholder="z. B. Carhartt WIP, Arc'teryx" style="width:min(360px,100%)"></div>`,
+      'Für die Börse ruft der Scanner die neuesten Inserate jeder Panel-Marke regelmäßig gezielt ab (alle Preise, auch unter dem Mindestpreis) und prüft je Marke gleich viele davon nach 6 Std. bis 7 Tagen nach. Die Hälfte der Nachprüfungen geht an diese Stichprobe. Mehr Marken heißt weniger Daten je Marke: Mit 150 Marken reicht es bei normalem Tempo für Wochenkurse.'),
     row('Dauerbetrieb (Mac)', systemHtml(pulse.system),
       'Die Befehle gibst du im Terminal im Programmordner ein, genau wie beim Starten. Zugeklappt am Netzteil braucht der Mac Luft: nicht in eine Tasche oder unter eine Decke legen.'),
     row('Kinderartikel', `<label class="check"><input type="checkbox" data-k="hide_kids" ${c.hide_kids ? 'checked' : ''}> ausblenden</label>`),
@@ -755,7 +761,7 @@ $('#form').addEventListener('click', async e => {
 
 
 // ---------- Börse ----------
-let bx = null, bxKind = 'produkt', bxLimit = 200, bxTimer;
+let bx = null, bp = null, bxKind = 'panel', bxLimit = 200, bxTimer;
 const pctS = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(1).replace('.', ',') + ' %';
 const chg = v => v == null ? '<span class="flat">–</span>'
   : `<span class="${v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat'}">${v > 0.0049 ? '▲ ' : v < -0.0049 ? '▼ ' : ''}${pctS(v)}</span>`;
@@ -770,13 +776,19 @@ function spark(vals) {
 }
 async function loadBoerse() {
   clearTimeout(bxTimer);
-  try { bx = await api('/api/v3/boerse'); showErr(null); renderBoerse(); } catch (e) { showErr(e); }
+  try {
+    [bx, bp] = await Promise.all([api('/api/v3/boerse'), api('/api/v3/boerse/panel').catch(() => null)]);
+    showErr(null); renderBoerse();
+  } catch (e) { showErr(e); }
   if (view === 'boerse') bxTimer = setTimeout(loadBoerse, bx && bx.busy ? 15000 : 120000);
 }
 function renderBoerse() {
   if (!bx) return;
   const st = bx.status || {}, note = $('#bxNote');
-  if (!bx.tickers.length) {
+  if (bxKind === 'panel') {
+    note.style.display = 'block';
+    note.innerHTML = panelNote();
+  } else if (!bx.tickers.length) {
     note.style.display = 'block';
     note.innerHTML = bx.busy ? '<b>Die Kurse werden gerade berechnet …</b> Das dauert bei vielen Daten bis zu einer Minute.'
       : '<b>Noch keine Kurse.</b> Die Börse braucht Daten vom Scanner. Werte (Produkte und Marken je Kategorie) entstehen, sobald genug Inserate davon gesehen wurden – meist nach ein paar Stunden Laufzeit. Berechnet wird alle 30 Minuten.';
@@ -804,7 +816,78 @@ function bxRows() {
     fast: t => t.hours_med ?? 1e9, seen: t => -t.seen_day, name: t => t.name.toLowerCase() }[s];
   return rows.sort((a, b) => { const x = key(a), y = key(b); return x < y ? -1 : x > y ? 1 : 0; });
 }
+function panelNote() {
+  if (!bp) return 'Markenpanel: Daten werden geladen …';
+  if (!bp.on) return '<b>Das Markenpanel ist ausgeschaltet.</b> Einschalten unter Einstellungen → Markenpanel.';
+  const q = { gut: 0, ausreichend: 0, knapp: 0 };
+  (bp.brands || []).forEach(b => q[b.quality]++);
+  const every = bp.interval_s ? (bp.interval_s < 3600 ? `${Math.round(bp.interval_s / 60)} Min.` : `${(bp.interval_s / 3600).toFixed(1).replace('.', ',')} Std.`) : '–';
+  return `<b>Markenpanel: ${num(bp.n_brands)} Marken.</b> Der Scanner ruft jede etwa alle ${every} gezielt ab (neueste Inserate genau dieser Marke) und prüft je Marke rund ${String(bp.checks_brand_day).replace('.', ',')} Inserate am Tag nach – zufällig nach 6 Std., 1, 3 oder 7 Tagen. Daraus: Uploads pro Tag, Angebotspreise, Verkaufsquote und Verkaufspreise je Marke.`
+    + `<br>Datenlage für einen Wochenkurs: <b>${q.gut}</b> gut · <b>${q.ausreichend}</b> ausreichend · <b>${q.knapp}</b> knapp.`
+    + (bp.missing_ids ? ` ${num(bp.missing_ids)} Marken warten noch auf ihre Vinted-Marken-ID (eine Abfrage je Marke, kommt von selbst).` : '')
+    + ' Die Verkaufsquote nach 7 Tagen braucht naturgemäß eine Woche Laufzeit.';
+}
+const QLABEL = { gut: 'gut', ausreichend: 'ausreichend', knapp: 'knapp' };
+function panelRows() {
+  const q = $('#bxQ').value.trim().toLowerCase(), s = $('#bxSort').value;
+  let rows = (bp && bp.brands) || [];
+  if (q) rows = rows.filter(b => b.name.toLowerCase().includes(q));
+  const ch = b => b.chg7 ?? b.chg1;
+  const key = { turnover: b => -(b.uploads_day || 0), seen: b => -(b.uploads_day || 0), up: b => -(ch(b) ?? -9), down: b => ch(b) ?? 9,
+    sales: b => -(b.n_sold_30 || 0), fast: b => -(b.sell_7d ?? -1), name: b => b.name.toLowerCase() }[s];
+  return [...rows].sort((a, b) => { const x = key(a), y = key(b); return x < y ? -1 : x > y ? 1 : 0; });
+}
+function renderPanel() {
+  const rows = panelRows();
+  if (!rows.length) { $('#bxTable').innerHTML = `<div class="small" style="padding:6px 0">${bp && bp.on ? 'Noch keine Panel-Marken – sie werden aus den gesammelten Inseraten gewählt, sobald der Scanner ein paar Minuten läuft.' : 'Markenpanel ist aus.'}</div>`; return; }
+  const shown = rows.slice(0, bxLimit);
+  const sell = b => b.sell_7d == null ? '<span class="small">ab 7 Tagen</span>' : `${pct(b.sell_7d)}<div class="small">${pct(b.sell_7d_lo)} – ${pct(b.sell_7d_hi)}</div>`;
+  $('#bxTable').innerHTML = `<table class="t"><tr><th>Marke</th><th class="num" title="Typischer Verkaufspreis im Zustand „sehr gut“, geglättet">Kurs</th><th class="num">1 Tag</th><th class="num">7 Tage</th><th class="num">30 Tage</th>
+    <th class="num" title="Neue Inserate der Marke pro Tag (gemessen, letzte 7 Tage)">Uploads/Tag</th><th class="num" title="Median der Angebotspreise frisch eingestellter Inserate, letzte 7 Tage">Angebotspreis</th>
+    <th class="num" title="Anteil der Stichprobe, der nach 7 Tagen verkauft war (95-%-Spanne)">Verkauft in 7 T.</th><th class="num" title="Median der Verkaufspreise der Stichprobe, geschätzt bezahlt (30 Tage)">Verkaufspreis</th>
+    <th class="num" title="Stichprobe der letzten 7 Tage: Angebotspreise · Nachprüfungen · davon verkauft">Stichprobe 7 T.</th><th>Datenlage</th><th>Verlauf</th></tr>` +
+    shown.map(b => `<tr class="click" data-panel="${esc(b.key)}">
+      <td>${esc(b.name)}${b.own ? ' <span class="pill">eigene</span>' : ''}</td>
+      <td class="num">${b.kurs != null ? `<b>${eur(b.kurs)}</b><div class="small">${eur(b.lo)} – ${eur(b.hi)}</div>` : '–'}</td>
+      <td class="num">${chg(b.chg1)}</td><td class="num">${chg(b.chg7)}</td><td class="num">${chg(b.chg30)}</td>
+      <td class="num">${num(b.uploads_day)}</td>
+      <td class="num">${eur(b.ask_med)}${b.ask_p25 ? `<div class="small">${eur(b.ask_p25)} – ${eur(b.ask_p75)}</div>` : ''}</td>
+      <td class="num">${sell(b)}</td><td class="num">${eur(b.sold_med)}<div class="small">${num(b.n_sold_30)} Verkäufe</div></td>
+      <td class="num">${num(b.n_asks_7)} · ${num(b.n_checks_7)} · ${num(b.n_sold_7)}</td>
+      <td><span class="pill ${b.quality === 'gut' ? 'sold' : ''}" title="${esc(b.quality_text)}">${QLABEL[b.quality]}</span></td>
+      <td>${spark(b.spark)}</td></tr>`).join('') + '</table>' +
+    (rows.length > bxLimit ? `<div style="padding-top:8px"><button class="mini-btn" id="bxMore">${num(rows.length - bxLimit)} weitere anzeigen</button></div>` : '');
+}
+function openPanel(key) {
+  const b = ((bp && bp.brands) || []).find(x => x.key === key); if (!b) return;
+  $('#sheet').hidden = false; document.body.style.overflow = 'hidden';
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ''}</div></div>`;
+  const ages = { 6: 'nach 6 Std.', 24: 'nach 1 Tag', 72: 'nach 3 Tagen', 168: 'nach 7 Tagen' };
+  const curve = (b.curve || []).map(c => `<div class="row" style="display:flex;gap:10px;align-items:center;margin:4px 0"><span style="width:110px">${ages[c.age_h]}</span>
+    <div class="meter"><i style="width:${c.sold == null ? 0 : Math.round(c.sold * 100)}%"></i></div>
+    <span style="width:220px" class="small">${c.sold == null ? 'noch keine Prüfung' : `<b>${pct(c.sold)}</b> verkauft (${pct(c.lo)} – ${pct(c.hi)}) · ${num(c.n)} geprüft · ${pct(c.removed)} gelöscht`}</span></div>`).join('');
+  const ser = b.series || [];
+  $('#sheetBody').innerHTML = `<div class="dhead"><div><div class="small">Markenpanel · Datenlage ${esc(QLABEL[b.quality])}: ${esc(b.quality_text)}</div><h2 class="dname">${esc(b.name)}</h2></div></div>
+    ${b.kurs != null ? `<div class="kline"><span class="big">${eur(b.kurs)}</span>${chg(b.chg1)}<span class="small">1 Tag</span>${chg(b.chg7)}<span class="small">7 Tage</span>${chg(b.chg30)}<span class="small">30 Tage</span></div>
+      <div class="small">Kurs = typischer Verkaufspreis eines Inserats dieser Marke im Zustand „sehr gut“ · 95-%-Spanne ${eur(b.lo)} – ${eur(b.hi)}. Er mischt alles, was die Marke verkauft (Schuhe, Shirts …) – für einzelne Modelle siehe „Produkte“.</div>` : '<div class="small">Noch kein Kurs – dafür fehlen noch Daten.</div>'}
+    ${ser.length ? `<div class="panel kchart" style="margin-top:12px"><h3>Kursverlauf</h3><div class="legend"><span><i class="lg-line"></i>Kurs</span><span><i class="lg-band"></i>95-%-Spanne</span></div><div id="kc"></div><div class="tip"></div></div>` : ''}
+    <div class="tiles" style="margin-top:12px">
+      ${tile('Uploads pro Tag', num(b.uploads_day), 'neue Inserate der Marke auf Vinted, gemessen (letzte 7 Tage)')}
+      ${tile('Angebotspreis (Median)', eur(b.ask_med), b.ask_p25 ? `Mitte: ${eur(b.ask_p25)} – ${eur(b.ask_p75)}` : '')}
+      ${tile('Verkaufspreis (Median)', eur(b.sold_med), `${num(b.n_sold_30)} Verkäufe der Stichprobe in 30 Tagen, geschätzt bezahlt`)}
+      ${tile('Abrufe', num(b.polls), b.last_poll ? 'zuletzt ' + ago(b.last_poll) : '')}
+    </div>
+    <div class="panel"><h3>Wie schnell verkauft sich ${esc(b.name)}?</h3>${curve}
+      <div class="small" style="margin-top:6px">Jedes Inserat der Stichprobe wird genau einmal geprüft, zufällig nach 6 Std., 1, 3 oder 7 Tagen. Der Anteil verkaufter zeigt, wie viel nach dieser Zeit weg ist. In Klammern die 95-%-Spanne.</div></div>
+    <h2 class="sec">Tageswerte</h2><div class="panel">${table([
+      { h: 'Tag', f: p => dayLabel(p.day) }, { h: 'Kurs', n: 1, f: p => eur(p.kurs) }, { h: 'Uploads', n: 1, f: p => num(p.uploads) },
+      { h: 'Angebotspreise', n: 1, f: p => num(p.n_new) }, { h: 'Verkäufe', n: 1, f: p => num(p.n_sold) }], [...ser].reverse().slice(0, 30))}</div>`;
+  if (ser.length) kursChart($('#kc'), ser, false);
+}
 function renderBxTable() {
+  $('#bxRoot').closest('label').style.display = bxKind === 'panel' ? 'none' : '';
+  $('#bxNew').style.display = bxKind === 'panel' ? 'none' : '';
+  if (bxKind === 'panel') { renderPanel(); return; }
   const rows = bxRows(), tg = bx.targeted || {};
   const empty = { produkt: 'Keine Produkte gefunden.', marke: 'Keine Marken gefunden.', pinned: 'Noch nichts auf der Merkliste. Mit ☆ merkst du dir einen Wert – der Scanner fragt ihn dann gezielt ab.', eigen: 'Noch keine eigenen Werte. Mit „+ Eigener Wert“ legst du einen an, z. B. für ein bestimmtes Modell.' }[bxKind];
   if (!rows.length) { $('#bxTable').innerHTML = `<div class="small" style="padding:6px 0">${bx.tickers.length ? empty : 'Noch keine Daten.'}</div>`; return; }
@@ -821,7 +904,7 @@ function renderBxTable() {
     (rows.length > bxLimit ? `<div style="padding-top:8px"><button class="mini-btn" id="bxMore">${num(rows.length - bxLimit)} weitere anzeigen</button></div>` : '');
 }
 $('#bxKind').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; bxKind = b.dataset.k; bxLimit = 200;
-  $('#bxKind').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); renderBxTable(); });
+  $('#bxKind').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); renderBoerse(); });
 ['#bxQ', '#bxRoot', '#bxSort'].forEach(s => $(s).addEventListener(s === '#bxQ' ? 'input' : 'change', () => { bxLimit = 200; if (bx) renderBxTable(); }));
 $('#bxNew').addEventListener('click', () => openCustom());
 document.addEventListener('click', async e => {
@@ -844,6 +927,8 @@ document.addEventListener('click', async e => {
   }
   const ed = e.target.closest('[data-edit]');
   if (ed) { const d = await api('/api/v3/boerse/detail?id=' + encodeURIComponent(ed.dataset.edit)); openCustom(d.ticker); return; }
+  const pn = e.target.closest('[data-panel]');
+  if (pn && !e.target.closest('a')) { openPanel(pn.dataset.panel); return; }
   const op = e.target.closest('[data-open]');
   if (op && !e.target.closest('a')) openDetail(op.dataset.open);
 });

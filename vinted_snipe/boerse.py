@@ -101,6 +101,19 @@ class IdClock:
         rate = (self.m[-1] - self.m[0]) / span if span >= 7200 else ID_RATE
         self.rate = min(400.0, max(30.0, rate))
 
+    def recent_rate(self, hours: float = 2.0) -> float:
+        """IDs pro Sekunde in den letzten Stunden. Tagsüber kommen deutlich mehr Inserate als nachts
+        (gemessen 200/s am Nachmittag gegenüber 130/s im Tagesmittel) – für Uploads pro Stunde zählt
+        der aktuelle Takt, nicht der Durchschnitt."""
+        if not self.t:
+            return self.rate
+        import bisect
+        i = bisect.bisect_left(self.t, self.t[-1] - hours * 3600)
+        span = self.t[-1] - self.t[i]
+        if span < 1200 or self.m[-1] <= self.m[i]:
+            return self.rate
+        return min(400.0, max(30.0, (self.m[-1] - self.m[i]) / span))
+
     def age_h(self, item_id: int, first_seen: float) -> float:
         if not self.t:
             return 0.0

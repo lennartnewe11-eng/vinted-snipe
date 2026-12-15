@@ -207,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
                 return {**ov, "busy": "boerse" in mk.inflight,
                         "targeted": {tid: {"polls": q.polls, "rate": round(q.rate, 2)} for tid, q in targeted.items()}}
             self._run(run)
+        elif u.path == "/api/v3/boerse/panel":
+            self._run(lambda: mk.panel_overview())
         elif u.path == "/api/v3/boerse/families":
             self._run(lambda: {"families": mk.boerse.family_list()})
         elif u.path == "/api/v3/boerse/detail":

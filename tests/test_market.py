@@ -1,7 +1,9 @@
 import os
+import random
 import sqlite3
 import tempfile
 import time
+import threading
 import unittest
 
 from vinted_snipe.market import MarketEngine, build_segments
@@ -631,7 +633,7 @@ class DealFeedTest(unittest.TestCase):
         self.assertEqual(p["round"], {"active": False})
         # Nachprüfungen: normal 30 % von 30 Anfragen/Min. = 9, bei offener Deals-Seite die Hälfte
         calls = []
-        eng._submit = lambda key, fn, *a: calls.append(key) or True
+        eng._submit = lambda key, fn, *a, **kw: calls.append(key) or True
         eng.verify = [1]
         eng.watching_until = 0
         eng.checks_done = [time.time() - 5] * 6
@@ -672,7 +674,7 @@ class DealAreaTest(unittest.TestCase):
     def test_open_page_with_area_polls_that_area_first(self):
         eng, now = self.engine()
         calls = []
-        eng._submit = lambda key, fn, *a: calls.append(key) or True
+        eng._submit = lambda key, fn, *a, **kw: calls.append(key) or True
         eng.budget_now = 30
         eng._tick()
         segs = [k for k in calls if k.startswith("seg:")]
@@ -776,3 +778,162 @@ class AutoProfitTest(unittest.TestCase):
         a = s.expected_gain(now, 1000)
         s.last_poll = now - 3 * s.max_idle()
         self.assertGreater(s.expected_gain(now, 1000), a)
+
+
+class PanelTest(unittest.TestCase):
+    """Markenpanel: feste Stichprobe je Marke für die Börse."""
+
+    def test_brand_choice_skips_generic_keeps_members_and_adds_own(self):
+        from vinted_snipe.panel import choose_brands
+        counts = [("nike", "Nike", 900), ("diverse", "Diverse", 800), ("zara", "Zara", 500), ("h&m", "H&M", 400),
+                  ("levis", "Levi's", 300), ("asics", "Asics", 100)]
+        got = choose_brands(counts, 2, [], [])
+        self.assertEqual([b["key"] for b in got], ["nike", "zara"])          # „Diverse“ ist keine Marke
+        # wer im Panel ist, bleibt, solange er unter den 1,5·n häufigsten ist (Kursreihen reißen nicht ab)
+        got = choose_brands(counts, 2, [{"key": "h&m", "name": "H&M"}], ["Carhartt WIP"])
+        self.assertEqual([b["key"] for b in got], ["carhartt wip", "h&m", "nike"])
+        self.assertTrue(got[0]["own"])
+
+    def test_upload_rate_counts_or_uses_id_span(self):
+        from vinted_snipe.panel import poll_rate
+        self.assertAlmostEqual(poll_rate([], [1, 2, 3, 4, 5, 6], 1800, 200, True), 12.0)   # 6 in 30 Min.
+        # alles neu: 50 Inserate über 20.000 IDs bei 200 IDs/s = 100 s → ~1.800 pro Std.
+        ids = [1_000_000 + i * 400 for i in range(51)]
+        r = poll_rate(ids, ids, None, 200, False)
+        self.assertTrue(1500 < r < 2100, r)
+
+    def test_sample_size_is_equal_per_brand(self):
+        from vinted_snipe.panel import sample_count
+        random.seed(3)
+        n = sum(sample_count(6000, 150, 48, 90) for _ in range(4800))     # 100 Tage mit 48 Abrufen
+        self.assertTrue(3700 < n < 4300, n)                                # 40 je Marke und Tag
+        self.assertEqual(sample_count(6000, 150, 48, 0), 0)
+
+    def test_stats_from_polls_and_checks(self):
+        from vinted_snipe.panel import stats
+        now = time.time()
+        polls, checks = [], []
+        for i in range(48):                                                # 2 Tage, stündlich
+            ts = now - i * 3600
+            polls.append(("nike", ts, 96, 40, 40, 1200.0, 0, json.dumps([[50 + j % 20, "sehr gut"] for j in range(40)])))
+        for i in range(200):
+            age = (6, 24, 72, 168)[i % 4]
+            sold = 1 if (i % 4 == 3 and i % 8 < 4) or (i % 4 == 1 and i % 20 == 1) else 0     # 7 T.: 50 %
+            checks.append(("nike", age, sold, 60.0, now - 3600, i, "Sehr gut"))
+        rows = stats(polls, checks, [{"key": "nike", "name": "Nike"}], now, 0.85)
+        r = rows[0]
+        self.assertEqual(r["uploads_day"], 28800)                          # 1.200 pro Std.
+        self.assertTrue(50 <= r["ask_med"] <= 70)
+        self.assertAlmostEqual(r["sell_7d"], 0.5, places=2)
+        self.assertLess(r["sell_7d_lo"], 0.5)
+        self.assertEqual([c["age_h"] for c in r["curve"]], [6, 24, 72, 168])
+        self.assertEqual(r["quality"], "ausreichend")                     # 35 Verkäufe: knapp unter „gut“
+        self.assertIsNotNone(r["kurs"])
+
+    def engine(self):
+        class BrandClient(FakeClient):
+            def fetch_page(self, q, page):
+                self.requests += 1
+                if "brand_ids[]" in q.extra_params:
+                    self.seen_price_from = q.price_from
+                    return self.lists.get("b" + q.extra_params["brand_ids[]"][0], []), {}
+                return super().fetch_page(q, page)
+        store = MarketStore(":memory:")
+        fake = BrandClient()
+        eng = MarketEngine(store, fake, categories=lambda d: CATS)
+        eng.ensure_segments()
+        return eng, fake, store
+
+    def test_brand_poll_records_rate_prices_and_sample(self):
+        eng, fake, store = self.engine()
+        eng._id_rate = (100.0, time.time())
+        eng.brand_ids["nike"] = "53"
+        store.upsert([{"id": 1, "title": "Nike Air", "brand": "Nike", "brand_key": "nike", "seg": "1242", "cat": 1242,
+                       "size": "", "cond": "Sehr gut", "price": 50, "fee": 3, "image": "", "favs": 0, "business": 0}],
+                     time.time())
+        eng.config["panel_size"] = 5
+        eng.refresh_panel()
+        self.assertEqual(list(eng.panel_segs), ["b:nike"])
+        seg = eng.panel_segs["b:nike"]
+        base = 5_000_000
+        fake.lists["b53"] = [L(base + 59000 - i * 1000, 8 + i % 30, "Nike Shirt") for i in range(60)]
+        eng.poll_brand(seg)
+        self.assertIsNone(fake.seen_price_from)                 # alle Preise, auch unter dem Mindestpreis
+        (bk, ts, n, n_new, n_fresh, rate, complete, prices), = store.panel_polls(0)
+        self.assertEqual((bk, n, n_new, n_fresh, complete), ("nike", 60, 60, 60, 0))
+        self.assertTrue(300 < rate < 420, rate)                  # 1 Inserat je 1.000 IDs, 100 IDs/s → 360 pro Std.
+        self.assertEqual(len(json.loads(prices)), 60)
+        sample = store.query("SELECT COUNT(*) FROM items WHERE panel=1 AND check_due IS NOT NULL")[0][0]
+        self.assertGreater(sample, 0)
+        self.assertEqual(store.query("SELECT cat FROM items WHERE id=?", base + 59000)[0][0], 0)
+        # zweiter Abruf 30 Min. später: 6 neue, der Rest bekannt → vollständig gezählt
+        seg.last_poll = time.time() - 1800
+        fake.lists["b53"] = [L(base + 60500 - i * 100, 20, "Nike Shirt") for i in range(6)] + fake.lists["b53"][:54]
+        eng.poll_brand(seg)
+        last = store.panel_polls(0)[-1]
+        self.assertEqual((last[3], last[6]), (6, 1))
+        self.assertAlmostEqual(last[5], 12.0, delta=0.5)          # 6 in 30 Min.
+        # Inserat zuerst nur übers Panel gesehen, später im Kategorie-Scan: Kategorie wird nachgetragen
+        store.upsert([{"id": base + 59000, "title": "Nike Shirt", "brand": "Nike", "brand_key": "nike", "seg": "1242",
+                       "cat": 1242, "size": "", "cond": "Sehr gut", "price": 8, "fee": 1, "image": "", "favs": 0,
+                       "business": 0}], time.time())
+        self.assertEqual(store.query("SELECT cat FROM items WHERE id=?", base + 59000)[0][0], 1242)
+
+    def test_panel_sample_checked_first_and_early_outcome_counts(self):
+        eng, fake, store = self.engine()
+        now = time.time()
+        rows = [{"id": i, "title": "Nike Shirt", "brand": "Nike", "brand_key": "nike", "seg": "b:nike", "cat": 0,
+                 "size": "", "cond": "Sehr gut", "price": 30, "fee": 2, "image": "", "favs": 0, "business": 0}
+                for i in (11, 12, 13)]
+        store.upsert(rows, now - 3600)
+        store.schedule_check([13], now - 10)                              # gewöhnliche Stichprobe, fällig
+        store.set_panel_sample([(11, now - 5), (12, now + 3 * 86400)])
+        self.assertEqual(store.due_checks(now, 1)[0]["id"], 11)           # Panel zuerst
+        fake.items[11] = ItemDetails(sold=True, price=28.0)
+        eng.check_some()
+        self.assertEqual(tuple(store.query("SELECT reason, sold FROM checks WHERE item_id=11")[0]), ("panel", 1))
+        # 12 verschwindet vorher aus der Liste und ist verkauft: zählt als verkauft zum geplanten Alter (3 T.)
+        store.mark_gone([12], now)
+        fake.items[12] = ItemDetails(sold=True, price=30.0)
+        eng.check_some()
+        reasons = {r[0]: r[1] for r in store.query("SELECT reason, age_h FROM checks WHERE item_id=12")}
+        self.assertIn("panel", reasons)
+        self.assertAlmostEqual(reasons["panel"], 73, delta=1.5)
+        # Panel-Inserate ohne Kategorie bekommen keine Deal-Bewertung
+        self.assertEqual(store.to_rescore(0, now + 10), [])
+
+    def test_prune_keeps_items_until_their_sample_check(self):
+        store = MarketStore(":memory:")
+        now = time.time()
+        store.upsert([{"id": i, "title": "x", "brand": "", "brand_key": "", "seg": "1", "cat": 1, "size": "",
+                       "cond": "", "price": 20, "fee": 1, "image": "", "favs": 0, "business": 0} for i in (1, 2)],
+                     now - 5 * 86400)
+        store.set_panel_sample([(1, now + 2 * 86400)])
+        store.prune(now, 3)
+        self.assertEqual([r[0] for r in store.query("SELECT id FROM items")], [1])
+
+
+class PanelPickTest(unittest.TestCase):
+    def test_panel_pick_runs_even_when_three_requests_are_running(self):
+        """Die Markenauswahl darf nicht hinter laufenden Abrufen verhungern (sonst 6 Std. kein Panel)."""
+        eng, fake, store = EngineTest().engine()
+        eng.inflight.update({"seg:a", "seg:b", "seg:c"})
+        self.assertFalse(eng._submit("seg:d", lambda: None))                       # Abrufe: höchstens 3
+        done = threading.Event()
+        self.assertTrue(eng._submit("local:x", done.set, local=True))              # Rechenauftrag: trotzdem
+        self.assertTrue(done.wait(2))
+        eng.inflight.clear()
+
+
+class IdRateTest(unittest.TestCase):
+    def test_recent_rate_follows_time_of_day(self):
+        from vinted_snipe.boerse import IdClock
+        # nachts 100 IDs/s, in den letzten 2 Std. 200 IDs/s
+        rows, t, m = [], 0.0, 1_000_000
+        for _ in range(60):
+            rows.append((t, m)); t += 600; m += 100 * 600
+        for _ in range(13):
+            rows.append((t, m)); t += 600; m += 200 * 600
+        c = IdClock(rows)
+        self.assertLess(c.rate, 130)
+        self.assertAlmostEqual(c.recent_rate(), 200, delta=1)

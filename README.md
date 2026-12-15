@@ -286,6 +286,51 @@ Die Börse macht aus den gesammelten Daten Kurse, wie bei Aktien, nur für Produ
   sobald die Daten so weit zurückreichen. Je länger der Scanner läuft, desto ruhiger und genauer
   werden die Kurse.
 
+### Markenpanel (Börse)
+
+Das Markenpanel ist der Tab, der sich in der Börse zuerst öffnet. Es nimmt von jeder Panel-Marke
+eine **gleich große, zufällige Stichprobe**. So entstehen Kurse, die nicht davon abhängen, wo der
+Scanner gerade sucht.
+
+* **Welche Marken:** die 150 häufigsten der letzten 7 Tage (ohne Sammelbegriffe wie „Diverse“), dazu
+  deine eigenen. Die Auswahl wird alle 6 Stunden neu bestimmt. Eine Marke bleibt drin, solange sie
+  unter den 225 häufigsten ist, damit ihre Kursreihe nicht abreißt.
+* **Uploads:** Der Scanner ruft regelmäßig die neuesten Inserate genau dieser Marke ab (Vinteds
+  Markenfilter, alle Preise, auch unter dem Mindestpreis). Bei normalem Tempo kommt jede Marke etwa
+  alle 30 Minuten dran, dafür gehen 15 % der Anfragen drauf. Daraus misst er, wie viele neue
+  Inserate pro Tag kommen, und die Angebotspreise.
+* **Verkäufe:** Von den frischen Inseraten jeder Marke wird gleich viele zufällig ausgewählt und
+  genau einmal geprüft, zufällig nach 6 Stunden, 1, 3 oder 7 Tagen. Daraus ergibt sich, welcher
+  Anteil nach dieser Zeit verkauft ist (mit 95-%-Spanne), und die Verkaufspreise. Die Hälfte aller
+  Nachprüfungen geht an diese Stichprobe.
+* **Kurs:** typischer Verkaufspreis eines Inserats der Marke in sehr gutem Zustand, berechnet wie bei
+  den anderen Werten.
+* **Datenlage:** „gut“ ab 300 Angebotspreisen, 150 Prüfungen und 40 Verkäufen in 7 Tagen,
+  „ausreichend“ ab 100 / 50 / 12, sonst „knapp“.
+* **Einstellungen → Markenpanel:** ein/aus, 50 bis 250 Marken, 10 bis 25 % der Anfragen und eigene
+  Marken (durch Komma getrennt).
+
+**Was mit einem Rechner möglich ist** (normales Tempo, 30 Anfragen pro Minute, etwa 43.000 am Tag):
+
+| | 150 Marken |
+|---|---|
+| Abrufe je Marke | etwa alle 30 Min. |
+| geprüfte Inserate je Marke | etwa 40 am Tag, 300 pro Woche |
+| davon verkauft (geschätzt) | etwa 100 pro Woche |
+| Ergebnis | Wochenkurse für die Panel-Marken; Tageskurse nur für die größten 20–50 |
+
+Grenzen:
+
+* **Nicht alle Marken:** Es gibt über 18.000 Marken. Die häufigsten 150 decken etwa 45 % aller Inserate
+  mit Marke ab. Für seltene Marken reicht die Stichprobe nicht.
+* **Engpass Nachprüfungen:** Jedes geprüfte Inserat kostet eine Anfrage. Mehr Marken heißt weniger
+  Daten je Marke. Mehr wäre nur mit mehr Anfragen möglich, also einem zweiten Rechner an einem
+  anderen Internetanschluss und einer Zusammenführung der Daten (gibt es noch nicht).
+* **Marke, nicht Modell:** Der Markenkurs mischt alles, was die Marke verkauft. Für einzelne Modelle
+  gibt es weiter die Werte unter „Produkte“.
+* **Zeit:** Die Verkaufsquote nach 7 Tagen gibt es erst nach einer Woche Laufzeit, Wochenkurse nach
+  etwa 2 Wochen.
+
 ### Daten sichern und exportieren
 
 * **Automatische Sicherung** alle 6 Stunden, beim Start und beim Beenden (Strg + C oder Terminal
