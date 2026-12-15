@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import signal
+import sys
 import threading
 import time
 import urllib.parse
@@ -420,6 +421,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"Not found", "text/plain")
 
 
+class Server(ThreadingHTTPServer):
+    # Unter Windows erlaubt SO_REUSEADDR einem zweiten Programm, denselben Port zu belegen – dort aus
+    allow_reuse_address = sys.platform != "win32"
+    daemon_threads = True
+
+
 def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, delay: float = 1.0,
           db_path=DEFAULT_DB, service: bool = False, keep_awake: bool = True):
     from . import dienst
@@ -430,7 +437,7 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
     if dienst.port_open(port, "127.0.0.1" if host in ("0.0.0.0", "") else host):
         inst = dienst.running_instance(port)
         if not inst:
-            print(f"Port {port} ist belegt. Starte mit einem anderen Port, z. B.: python3 -m vinted_snipe web --port 8080")
+            print(f"Port {port} ist belegt. Starte mit einem anderen Port, z. B.: {dienst.cmd_prefix()} web --port 8080")
             raise SystemExit(1)
         if service:
             print("Vinted Snipe läuft schon (vermutlich in einem Terminal-Fenster) – der Dienst wartet.")
@@ -438,14 +445,14 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
         print(f"Vinted Snipe läuft schon im Hintergrund: {url}")
         if inst.get("build") and inst.get("build") != dienst.build_id():
             print("Hinweis: Im Hintergrund läuft eine andere Programmversion als diese hier. Aktualisieren mit:\n"
-                  "  python3 -m vinted_snipe dienst start")
+                  f"  {dienst.cmd_prefix()} dienst start")
         if open_browser:
             webbrowser.open(url)
         return
     Handler.app = App(db_path=db_path, delay=delay)
     Handler.app.build = dienst.build_id()
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    Handler.app.wach = dienst.Wachhalter(service=service, enabled=keep_awake)   # erst, wenn der Port sicher ist
+    httpd = Server((host, port), Handler)
+    Handler.app.wach = dienst.wachhalter(service=service, enabled=keep_awake)   # erst, wenn der Port sicher ist
     Handler.app.wach.start()
     print(f"Vinted Snipe läuft auf {url}" + ("  (Hintergrunddienst)" if service else "  (Beenden mit Strg+C)"))
     print(f"Daten: {Handler.app.store.path}")
@@ -454,7 +461,11 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     def _quit(*_):                      # Terminal geschlossen o. Ä.: sauber beenden (inkl. Sicherung)
         raise KeyboardInterrupt
-    for name in ("SIGTERM", "SIGHUP"):
+    if service and sys.platform == "win32":   # Windows: „dienst stop“ legt eine Datei an → sauber beenden
+        import _thread
+        from .dienst_win import watch_stop_flag
+        watch_stop_flag(_thread.interrupt_main)
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             try:
                 signal.signal(getattr(signal, name), _quit)

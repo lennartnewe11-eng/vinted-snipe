@@ -736,8 +736,9 @@ async function loadSettings() {
       · <select data-k="panel_share">${[[0.1, '10 %'], [0.15, '15 %'], [0.25, '25 %']].map(([v, l]) => `<option value="${v}" ${+c.panel_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>
       <div style="margin-top:6px">dazu diese Marken: <input type="text" data-k="panel_extra" value="${esc((c.panel_extra || []).join(', '))}" placeholder="z. B. Carhartt WIP, Arc'teryx" style="width:min(360px,100%)"></div>`,
       'Für die Börse ruft der Scanner die neuesten Inserate jeder Panel-Marke regelmäßig gezielt ab (alle Preise, auch unter dem Mindestpreis) und prüft je Marke gleich viele davon nach 6 Std. bis 7 Tagen nach. Die Hälfte der Nachprüfungen geht an diese Stichprobe. Mehr Marken heißt weniger Daten je Marke: Mit 150 Marken reicht es bei normalem Tempo für Wochenkurse.'),
-    row('Dauerbetrieb (Mac)', systemHtml(pulse.system),
-      'Die Befehle gibst du im Terminal im Programmordner ein, genau wie beim Starten. Zugeklappt am Netzteil braucht der Mac Luft: nicht in eine Tasche oder unter eine Decke legen.'),
+    row('Dauerbetrieb', systemHtml(pulse.system),
+      (pulse.system && pulse.system.win ? 'Die Befehle gibst du in der Eingabeaufforderung im Programmordner ein, genau wie beim Starten.' : 'Die Befehle gibst du im Terminal im Programmordner ein, genau wie beim Starten.')
+      + ' Zugeklappt am Netzteil braucht der Laptop Luft: nicht in eine Tasche oder unter eine Decke legen.'),
     row('Kinderartikel', `<label class="check"><input type="checkbox" data-k="hide_kids" ${c.hide_kids ? 'checked' : ''}> ausblenden</label>`),
     row('Scanner', `<div class="seg" id="modeSeg"><button data-mode="markt" class="${c.mode === 'markt' ? 'on' : ''}">Markt-Scanner (neu)</button><button data-mode="radar" class="${c.mode === 'radar' ? 'on' : ''}">Radar mit eigenen Suchen (alt)</button></div>`, 'Es läuft immer nur einer, damit Vinted nicht bremst. Der Markt-Scanner ruft Vinted immer ohne Login ab. Das alte Radar findest du unter <a href="/radar">/radar</a>; ob es deinen Vinted-Login verwendet, stellst du unter <a href="/klassisch">/klassisch</a> → Profil & Quellen ein (standardmäßig aus).'),
   ].join('') + '<div class="small" id="saved" style="padding-top:10px"></div>';
@@ -1091,13 +1092,15 @@ async function openCustom(t) {
   });
 }
 
-// Dauerbetrieb auf dem Mac
+// Dauerbetrieb (Mac und Windows)
 function systemHtml(s) {
-  const cmds = `<pre class="cmd">python3 -m vinted_snipe dienst start       # einrichten und starten (nach einem Update erneut)
-python3 -m vinted_snipe dienst stop        # ausschalten
-python3 -m vinted_snipe dienst status      # nachsehen, ob er läuft
-python3 -m vinted_snipe dienst entfernen   # alles wieder entfernen</pre>`;
-  if (!s || s.mac === false) return '<div class="small">Den Dauerbetrieb gibt es nur auf dem Mac.</div>';
+  const win = !!(s && s.win), py = win ? 'py' : 'python3';
+  const cmds = `<pre class="cmd">${py} -m vinted_snipe dienst start       # einrichten und starten (nach einem Update erneut)
+${py} -m vinted_snipe dienst stop        # ausschalten
+${py} -m vinted_snipe dienst status      # nachsehen, ob er läuft
+${py} -m vinted_snipe dienst entfernen   # alles wieder entfernen</pre>`;
+  if (win) return winSystemHtml(s, cmds);
+  if (!s || s.mac === false) return '<div class="small">Den Dauerbetrieb gibt es auf dem Mac und unter Windows.</div>';
   const L = [];
   L.push(s.dienst ? '✓ <b>Läuft als Hintergrunddienst</b> – auch ohne offenes Terminal. Nach einem Neustart startet er von selbst, sobald du dich anmeldest.'
     : '<b>Läuft im Terminal</b> – endet, wenn du das Fenster schließt oder Strg + C drückst. Für den Dauerbetrieb einmal ausführen: <code>dienst start</code> (siehe unten).');
@@ -1106,6 +1109,17 @@ python3 -m vinted_snipe dienst entfernen   # alles wieder entfernen</pre>`;
     : s.zugeklappt ? 'Zugeklappt weiterlaufen ist eingestellt, aber die Freigabe fehlt: <code>dienst start</code> erneut ausführen und das Mac-Passwort eingeben.'
     : 'Zugeklappt schläft der Mac ein. Ändern: <code>dienst start</code> ausführen und die Frage „Zugeklappt weiterlaufen?“ mit J beantworten.');
   if (s.akku != null) L.push(`<span class="small">Jetzt: ${s.netzteil ? 'am Netzteil' : 'mit Akku'}, ${s.akku} %${s.deckel_zu ? ' · zugeklappt' : ''}${s.schlaf_aus ? ' · Ruhezustand ausgeschaltet' : ''}</span>`);
+  return `<div class="sys">${L.map(x => `<div>${x}</div>`).join('')}</div>${cmds}`;
+}
+function winSystemHtml(s, cmds) {
+  const L = [];
+  L.push(s.dienst ? '✓ <b>Läuft als Hintergrunddienst</b> – ohne Fenster. Nach einem Neustart startet er von selbst, sobald du dich bei Windows anmeldest.'
+    : '<b>Läuft in der Eingabeaufforderung</b> – endet, wenn du das Fenster schließt oder Strg + C drückst. Für den Dauerbetrieb einmal ausführen: <code>dienst start</code> (siehe unten).');
+  if (s.aktiv && s.wach != null) L.push(s.wach ? '✓ Der Laptop schläft nicht ein, solange der Scanner läuft. Der Bildschirm darf ausgehen.' : 'Der Laptop darf gerade einschlafen (Akku fast leer).');
+  L.push(s.zugeklappt && s.freigabe ? `✓ Zugeklappt läuft er weiter – ${s.mit_akku ? `auch mit Akku, bis ${s.akku_min} % übrig sind` : 'nur am Netzteil'}.`
+    : s.zugeklappt ? 'Zugeklappt weiterlaufen ist eingestellt, aber Windows lässt die Energieeinstellung nicht ändern. Von Hand: Systemsteuerung → Energieoptionen → „Auswählen, was beim Zuklappen passieren soll“ → Netzbetrieb: „Nichts unternehmen“.'
+    : 'Zugeklappt schläft der Laptop ein. Ändern: <code>dienst start</code> ausführen und die Frage „Zugeklappt weiterlaufen?“ mit J beantworten.');
+  if (s.akku != null) L.push(`<span class="small">Jetzt: ${s.netzteil ? 'am Netzteil' : 'mit Akku'}, ${s.akku} %${s.zugeklappt_jetzt ? ' · Zuklappen: nichts unternehmen' : ''}</span>`);
   return `<div class="sys">${L.map(x => `<div>${x}</div>`).join('')}</div>${cmds}`;
 }
 

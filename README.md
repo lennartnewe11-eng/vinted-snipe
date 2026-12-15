@@ -5,7 +5,7 @@ Inseraten mit dem **meisten Gewinn beim Weiterverkauf** – egal welche Kategori
 Alles, was er dabei sieht, wird gespeichert und ausgewertet: Verkaufspreise, Verkaufsquoten und
 Verkaufsdauer je Marke und Kategorie. Mit jedem erkannten Verkauf werden die Schätzungen genauer.
 Daraus berechnet die **Börse** Tageskurse für Produkte und Marken und Indizes für Kategorien. Auf
-dem Mac läuft der Scanner auf Wunsch **dauerhaft im Hintergrund**, auch zugeklappt.
+dem Mac und unter Windows läuft der Scanner auf Wunsch **dauerhaft im Hintergrund**, auch zugeklappt.
 
 ## Start
 
@@ -14,6 +14,8 @@ Benötigt nur Python 3.10 oder neuer, keine weiteren Pakete.
 ```bash
 python3 -m vinted_snipe
 ```
+
+Unter Windows heißt der Befehl `py -m vinted_snipe` (Anleitung unten: „Windows-Laptop“).
 
 Der Browser öffnet sich auf `http://localhost:8000/` mit dem Markt-Scanner. Die Daten liegen in
 `~/.vinted-snipe/` (`market.db` für den Markt, `data.db` für das alte Radar).
@@ -60,6 +62,72 @@ python3 -m vinted_snipe dienst start
 ausführen. Der laufende Dienst wird angehalten (dabei gesichert) und mit der neuen Version neu
 gestartet. Startest du die neue Version stattdessen im Terminal, während der Dienst läuft, öffnet
 sich nur die Oberfläche des Dienstes, mit einem Hinweis auf die andere Programmversion.
+
+## Windows-Laptop (auch als Dauerbetrieb)
+
+Ein alter Windows-Laptop eignet sich gut als Rechner, der den Scanner rund um die Uhr laufen lässt. Er
+nutzt deinen normalen Internetanschluss, den Vinted weniger bremst als Server in Rechenzentren.
+
+**1. Python installieren (einmalig)**
+
+1. Auf **python.org → Downloads** den Installer für Windows laden (Python 3.10 oder neuer). Nicht die
+   Version aus dem Microsoft Store nehmen: Die kann die Aufgabenplanung nicht zuverlässig starten.
+2. Im Installer ganz unten den Haken bei **„Add python.exe to PATH“** setzen, dann „Install Now“.
+3. Prüfen: Eingabeaufforderung öffnen (Windows-Taste, `cmd` tippen, Enter) und eingeben:
+
+```bash
+py --version
+```
+
+**2. Programm holen und starten**
+
+1. ZIP von GitHub laden („<> Code“ → „Download ZIP“), mit Rechtsklick → „Alle extrahieren“ entpacken.
+2. In der Eingabeaufforderung `cd /d ` tippen (mit Leerzeichen), den **inneren** Ordner (in dem
+   `vinted_snipe` liegt) ins Fenster ziehen, Enter. Dann:
+
+```bash
+py -m vinted_snipe
+```
+
+**3. Dauerbetrieb einrichten**
+
+Im selben Ordner:
+
+```bash
+py -m vinted_snipe dienst start
+```
+
+* Das Programm wird nach `C:\Users\<Name>\.vinted-snipe\programm` kopiert. Windows startet es über die
+  **Aufgabenplanung** (Aufgabe „Vinted Snipe“) bei jeder Anmeldung, ohne Fenster (`pythonw.exe`), auch
+  mit Akku und ohne Zeitlimit. Klappt das nicht, legt das Programm stattdessen eine Datei in den
+  Autostart-Ordner (dann blitzt bei der Anmeldung kurz ein Fenster auf).
+* Ein kleiner **Aufpasser** startet den Scanner nach einem Absturz neu: nach 30 Sekunden, bei
+  wiederholten Abstürzen später (bis 10 Minuten).
+* **Wach bleiben:** Solange der Scanner läuft, schläft der Laptop nicht ein, der Bildschirm darf
+  trotzdem ausgehen. Ist der Akku fast leer (Standard 30 %), darf er wieder schlafen.
+* **Zugeklappt:** `dienst start` fragt, ob der Scanner beim Zuklappen weiterlaufen soll. Dann stellt er
+  in den Energieoptionen „Beim Zuklappen: Nichts unternehmen“ ein, nur am Netzteil (mit `--mit-akku`
+  auch mit Akku) und nur, solange er läuft. Beim Beenden stellt er den alten Wert wieder her. Lässt
+  Windows das nicht zu, von Hand: Systemsteuerung → Energieoptionen → „Auswählen, was beim Zuklappen
+  passieren soll“ → Netzbetrieb: „Nichts unternehmen“.
+* **Beenden:** `dienst stop` legt die Datei `dienst.stop` an. Der Scanner sichert wie bei Strg + C und
+  beendet sich, der Autostart wird entfernt.
+* **Neustart durch Windows-Updates:** Danach läuft der Scanner erst weiter, wenn du dich anmeldest.
+  Wer das nicht will, kann in Windows die automatische Anmeldung einrichten.
+
+| Befehl | Was er tut |
+|---|---|
+| `py -m vinted_snipe dienst start` | einrichten und starten, auch nach einem Update |
+| `py -m vinted_snipe dienst status` | läuft er? Autostart, Zuklappen, Strom, letzte Protokollzeilen |
+| `py -m vinted_snipe dienst stop` | beenden, Autostart entfernen, Zuklappen wie vorher |
+| `py -m vinted_snipe dienst entfernen` | wie `stop`, dazu die Programmkopie löschen (die Daten bleiben) |
+| `py -m vinted_snipe dienst log` | Protokoll anzeigen |
+
+**Daten vom Mac mitnehmen:** Auf dem Mac den Dienst beenden (`python3 -m vinted_snipe dienst stop`),
+dann den Ordner `~/.vinted-snipe` (im Finder: Cmd + Shift + . zeigt versteckte Ordner) auf einen
+USB-Stick kopieren und auf dem Laptop nach `C:\Users\<Name>\.vinted-snipe` legen, bevor du dort
+`dienst start` ausführst. Den Unterordner `programm` brauchst du nicht. Läuft der Scanner danach auf dem
+Laptop, auf dem Mac nicht mehr starten: Zwei Scanner am selben Anschluss teilen sich Vinteds Tempo.
 
 ## Markt-Scanner (Startseite)
 

@@ -88,10 +88,10 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
     w.add_argument("--dienst", action="store_true", help=argparse.SUPPRESS)   # vom Hintergrunddienst gesetzt
     w.add_argument("--schlaf-erlauben", action="store_true",
-                   help="Mac nicht wach halten, während das Programm läuft")
+                   help="Rechner nicht wach halten, während das Programm läuft")
 
-    d = sub.add_parser("dienst", help="Dauerbetrieb auf dem Mac: im Hintergrund, auch zugeklappt")
-    d.add_argument("aktion", nargs="?", default="status", choices=["start", "stop", "status", "entfernen", "log"])
+    d = sub.add_parser("dienst", help="Dauerbetrieb (Mac und Windows): im Hintergrund, auch zugeklappt")
+    d.add_argument("aktion", nargs="?", default="status", choices=["start", "stop", "status", "entfernen", "log", "lauf"])
     d.add_argument("--port", type=int, default=8000)
     d.add_argument("--zugeklappt", choices=["ja", "nein"], help="ohne Rückfrage festlegen")
     d.add_argument("--mit-akku", action="store_true", help="zugeklappt auch ohne Netzteil weiterlaufen")
@@ -127,7 +127,17 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _console_safe() -> None:
+    """Windows: Zeichen wie ✓ oder € dürfen eine alte Eingabeaufforderung nicht zum Absturz bringen."""
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _console_safe()
     args = build_parser().parse_args(argv)
     if args.cmd == "dienst":
         from . import dienst

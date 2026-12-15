@@ -1,4 +1,4 @@
-"""Dauerbetrieb auf dem Mac: Der Scanner läuft im Hintergrund, bis du ihn abschaltest.
+"""Dauerbetrieb auf dem Mac (Windows: ``dienst_win``): Der Scanner läuft im Hintergrund, bis du ihn abschaltest.
 
     python3 -m vinted_snipe dienst start    # einrichten und starten (auch nach einem Update)
     python3 -m vinted_snipe dienst status   # läuft er? schläft der Mac zugeklappt?
@@ -102,7 +102,10 @@ def rule_installed() -> bool:
 def _run(cmd: list[str], timeout: float = 15) -> tuple[int, str]:
     """Befehl ausführen, Ausgabe einsammeln (nie interaktiv)."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        # unter Windows ohne aufblitzendes Fenster (der Dienst läuft mit pythonw.exe, ohne eigenes Fenster)
+        extra = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           errors="replace", **extra)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except (OSError, subprocess.SubprocessError) as e:
         return 127, str(e)
@@ -421,8 +424,8 @@ class Dienst:
     def start(self, port: int = 8000, zugeklappt: bool | None = None, mit_akku: bool = False,
               akku_min: int = 30, open_browser: bool = True, python: str | None = None) -> int:
         if not self.mac:
-            self.out("Der Dauerbetrieb ist für macOS gebaut. Auf anderen Systemen: das Programm in einem "
-                     "Fenster laufen lassen (python3 -m vinted_snipe) und den Ruhezustand in den "
+            self.out("Den Dauerbetrieb gibt es für macOS und Windows. Auf anderen Systemen: das Programm in "
+                     "einem Fenster laufen lassen (python3 -m vinted_snipe) und den Ruhezustand in den "
                      "Energieeinstellungen ausschalten.")
             return 1
         self.out("Vinted Snipe – Dauerbetrieb einrichten\n")
@@ -574,6 +577,19 @@ class Dienst:
         return 0
 
 
+def cmd_prefix(platform: str = sys.platform) -> str:
+    """So startet man das Programm auf diesem System (für Hinweise)."""
+    return "py -m vinted_snipe" if platform == "win32" else "python3 -m vinted_snipe"
+
+
+def wachhalter(service: bool = False, enabled: bool = True, platform: str = sys.platform):
+    """Wachhalter passend zum System: macOS (caffeinate/pmset) oder Windows (Energieeinstellungen)."""
+    if platform == "win32":
+        from .dienst_win import WinWachhalter
+        return WinWachhalter(service=service, enabled=enabled)
+    return Wachhalter(service=service, enabled=enabled, platform=platform)
+
+
 def tail(path: Path, n: int) -> list[str]:
     try:
         with open(path, "rb") as f:
@@ -586,7 +602,18 @@ def tail(path: Path, n: int) -> list[str]:
 
 
 def main(args) -> int:
-    d = Dienst()
+    if sys.platform == "win32":
+        from . import dienst_win as W
+        if args.aktion == "lauf":
+            return W.supervise(args.port)
+        d = W.DienstWin()
+        if args.aktion == "stop":
+            return d.stop(port=args.port)
+    else:
+        d = Dienst()
+        if args.aktion == "lauf":
+            print("„dienst lauf“ gibt es nur unter Windows.")
+            return 1
     if args.aktion == "start":
         return d.start(port=args.port, zugeklappt=args.zugeklappt, mit_akku=args.mit_akku,
                        akku_min=args.akku_min, open_browser=not args.no_browser)
