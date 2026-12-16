@@ -46,6 +46,7 @@ class App:
         # Server-Betrieb: Konten mit Passwort. Ohne Konto läuft alles wie bisher, aber nur lokal.
         self.konten = Konten(konten_path(db_path))
         self.network = False               # True, wenn aus dem Netz erreichbar (setzt serve())
+        self.sales_seen = None             # erkannte Verkäufe laut letzter Statusabfrage (für den Ping)
         if start_feed:
             self.set_mode(self.mode)
 
@@ -294,8 +295,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (STATIC / "login.html").read_bytes(), "text/html; charset=utf-8")
         elif u.path == "/api/v3/ping":
             # Für „dienst status/start“: läuft hier Vinted Snipe? Ohne Anmeldung, daher nur das Nötigste.
-            p = mk.pulse()
-            self._json(200, {"phase": p.get("phase"), "rate": p.get("rate"), "sales": p.get("sales"),
+            # Muss sofort antworten (die Abfrage wartet nur 3 s): keine Zählungen in der großen Datenbank,
+            # die Zahl der Verkäufe stammt aus der letzten Statusabfrage der Oberfläche.
+            self._json(200, {"phase": mk.status.get("phase") or "startet", "rate": mk.status.get("rate", 0),
+                             "sales": self.app.sales_seen,
                              "build": self.app.build, "network": self.app.network,
                              "system": {"dienst": bool((self.app.wach.status() if self.app.wach else {}).get("dienst"))}})
         elif u.path == "/api/v3/ich":
@@ -323,6 +326,7 @@ class Handler(BaseHTTPRequestHandler):
             def run():
                 p = {**mk.pulse(), "mode": self.app.mode, "build": self.app.build,
                      "system": self.app.wach.status() if self.app.wach else {}}
+                self.app.sales_seen = p.get("sales")
                 if self._is_kunde():           # Rechner-Details gehen Kunden nichts an
                     p["system"] = {}
                     p.pop("login", None)
@@ -701,6 +705,13 @@ class Server(ThreadingHTTPServer):
     # Unter Windows erlaubt SO_REUSEADDR einem zweiten Programm, denselben Port zu belegen – dort aus
     allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # Gegenseite hat die Verbindung schon geschlossen (z. B. Seite neu geladen): kein Fehler
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, delay: float = 1.0,

@@ -114,6 +114,14 @@ class ServerAuthTest(unittest.TestCase):
         nid = next(iter(self.mk.niche.niches))
         self.assertEqual(self.mk.niche.owners(nid), ["chef"])          # alte Nischen gehören dem Admin
 
+    def test_ping_is_instant_without_database_counts(self):
+        def slow():
+            raise AssertionError("Ping darf die große Datenbank nicht zählen")
+        self.mk.pulse = slow
+        code, _, body = self.req("/api/v3/ping")
+        self.assertEqual(code, 200)
+        self.assertIn("phase", json.loads(body))
+
     def test_wrong_password_and_logout(self):
         self.app.konten.add("chef", "geheim123", "admin")
         self.assertEqual(self.req("/api/v3/login", {"name": "chef", "password": "falsch!!"})[0], 401)
