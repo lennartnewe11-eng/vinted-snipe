@@ -426,3 +426,22 @@ class ServerModeTest(DienstWinTest):
                                                  "system": {"dienst": True}})
         self.d().status()
         self.assertIn("Im Netz:           http://192.168.1.20:8000", "\n".join(self.out))
+
+
+class TaskSchemaTest(unittest.TestCase):
+    """Windows lehnt Elemente ab, die es in Schema-Version 1.2 nicht gibt (z. B. DisallowStartOnRemoteAppSession,
+    das erst ab 1.3 existiert) – dann fällt der Dienst auf den Autostart-Ordner zurück."""
+    SETTINGS_12 = {"AllowStartOnDemand", "RestartOnFailure", "MultipleInstancesPolicy", "DisallowStartIfOnBatteries",
+                   "StopIfGoingOnBatteries", "AllowHardTerminate", "StartWhenAvailable", "NetworkProfileName",
+                   "RunOnlyIfNetworkAvailable", "WakeToRun", "Enabled", "Hidden", "DeleteExpiredTaskAfter",
+                   "IdleSettings", "NetworkSettings", "ExecutionTimeLimit", "Priority", "RunOnlyIfIdle"}
+
+    def test_only_schema_12_settings(self):
+        import xml.etree.ElementTree as ET
+        ns = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+        for boot in (False, True):
+            xml = W.task_xml("C:\\Py\\pythonw.exe", 8000, "PC\\lenni", boot=boot)
+            root = ET.fromstring(xml.split("?>", 1)[1])
+            self.assertEqual(root.get("version"), "1.2")
+            names = {c.tag.replace(ns, "") for c in root.find(ns + "Settings")}
+            self.assertLessEqual(names, self.SETTINGS_12, names - self.SETTINGS_12)

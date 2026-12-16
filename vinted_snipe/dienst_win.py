@@ -281,7 +281,6 @@ def task_xml(python: str, port: int, user: str, boot: bool = False) -> str:
     <AllowHardTerminate>true</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <DisallowStartOnRemoteAppSession>false</DisallowStartOnRemoteAppSession>
     <IdleSettings>
       <StopOnIdleEnd>false</StopOnIdleEnd>
       <RestartOnIdle>false</RestartOnIdle>
