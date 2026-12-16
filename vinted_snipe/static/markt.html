@@ -185,6 +185,18 @@ table.t tr.click:hover td { background: var(--surface-2); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .chip { font-size: 12px; padding: 2px 4px 2px 9px; border-radius: 999px; background: var(--surface-2); display: inline-flex; align-items: center; gap: 4px; }
 .chip button { border: 0; background: none; color: var(--text-secondary); padding: 0 4px; }
+/* Kurs auf Abruf */
+.nx { margin-bottom: 14px; }
+.nxrow { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-top: 8px; }
+.nxf { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); position: relative; }
+.nxf input { width: 210px; max-width: 100%; }
+.nxdrop { position: absolute; top: 100%; left: 0; z-index: 20; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.15); width: min(380px, 90vw); max-height: 300px; overflow-y: auto; margin-top: 4px; }
+.nxdrop[hidden] { display: none; }
+.nxdrop button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; font-size: 13px; color: var(--text-primary); }
+.nxdrop button:hover, .nxdrop button:focus { background: var(--surface-2); outline: none; }
+.nxdrop button span { color: var(--text-secondary); }
+.nokurs { font-size: 22px; font-weight: 650; color: var(--text-secondary); }
 details.tv { margin-top: 10px; font-size: 13px; }
 details.tv summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
 pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; font-size: 12px; overflow-x: auto; white-space: pre; }
@@ -274,7 +286,7 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
     <div class="idx" id="bxIdx"></div>
     <div class="bar">
       <input type="search" id="bxQ" placeholder="Suchen, z. B. Dunk, Levi's 501, PlayStation" aria-label="Wert suchen">
-      <div class="seg" id="bxKind"><button data-k="panel" class="on" title="Feste Stichprobe je Marke: Uploads, Preise, Verkaufsquote">Markenpanel</button><button data-k="produkt">Produkte</button><button data-k="marke">Marken</button><button data-k="pinned">★ Merkliste</button><button data-k="eigen">Eigene</button></div>
+      <div class="seg" id="bxKind"><button data-k="nische" class="on" title="Marke › Kategorie › Modell vollständig verfolgen: Kurs aus Verkaufspreisen">Kurs auf Abruf</button><button data-k="panel" title="Feste Stichprobe je Marke: Uploads, Preise, Verkaufsquote">Markenpanel</button><button data-k="produkt">Produkte</button><button data-k="marke">Marken</button><button data-k="pinned">★ Merkliste</button><button data-k="eigen">Eigene</button></div>
       <label class="f">Bereich <select id="bxRoot"><option value="">alle</option></select></label>
       <label class="f">Sortieren <select id="bxSort">
         <option value="turnover">Umsatz</option>
@@ -288,8 +300,22 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
       <button class="btn" id="bxNew">+ Eigener Wert</button>
       <span class="small" id="bxStatus"></span>
     </div>
+    <div class="panel nx" id="nxBox" hidden>
+      <h3>Kurs abrufen</h3>
+      <div class="small">Filtern wie bei Vinted. Ab dann verfolgt der Scanner alle Inserate dieser Auswahl und bildet den Kurs aus den Verkaufspreisen.</div>
+      <div class="nxrow">
+        <label class="nxf">Marke<input type="text" id="nxBrand" list="nxBrands" placeholder="z. B. Edwin" autocomplete="off"></label>
+        <datalist id="nxBrands"></datalist>
+        <label class="nxf">Kategorie<input type="search" id="nxCatQ" placeholder="z. B. Herren Jeans" autocomplete="off" aria-autocomplete="list"><div class="nxdrop" id="nxDrop" hidden></div></label>
+        <label class="nxf">Modell (optional)<input type="text" id="nxModel" placeholder="z. B. 505" autocomplete="off"></label>
+        <label class="nxf">Ohne diese Wörter (optional)<input type="text" id="nxExcl" placeholder="z. B. kinder, damen" autocomplete="off"></label>
+        <button class="btn primary" id="nxGo">Kurs abrufen</button>
+      </div>
+      <div class="chips" id="nxCats"></div>
+      <div class="small" id="nxMsg" style="margin:6px 0 0"></div>
+    </div>
     <div class="panel"><div id="bxTable" style="overflow-x:auto"></div></div>
-    <div class="note" style="margin-top:16px">
+    <div class="note" id="bxHow" style="margin-top:16px">
       <b>Wie die Kurse entstehen.</b> Aus allen Inseraten, die der Scanner sieht, sucht die Börse Werte: <b>Produkte</b> (Marke + Modell in einer Kategorie, z. B. „Nike Dunk Low · Sneaker“) und <b>Marken</b> je Kategorie. Für jeden Wert wird jeden Tag ein Preis aus den Angebotspreisen frisch eingestellter Inserate (mit dem gemessenen Verhältnis von Verkaufs- zu Angebotspreis umgerechnet) und aus den erkannten Verkäufen gebildet. Verkäufe zählen dreifach. Alle Preise werden auf den Zustand „sehr gut“ umgerechnet, Ausreißer fallen weg. Der <b>Kurs</b> glättet diese Tagespreise: Tage mit vielen Daten zählen mehr, einzelne Ausreißertage verschieben ihn kaum. Die <b>Indizes</b> (Start 100) fassen die Kursänderungen der Marken-Werte zusammen, gewichtet nach Umsatz. Die Tageswerte werden dauerhaft gespeichert und mit gesichert.
     </div>
   </section>
@@ -731,6 +757,8 @@ async function loadSettings() {
     row('Börse: gezielte Abfragen', `<select data-k="watch_auto">${[[0, 'aus'], [10, 'die 10 umsatzstärksten Produkte'], [25, 'die 25 umsatzstärksten Produkte'], [50, 'die 50 umsatzstärksten Produkte']].map(([v, l]) => `<option value="${v}" ${+c.watch_auto === v ? 'selected' : ''}>${l}</option>`).join('')}</select> und deine Merkliste,
       <select data-k="ticker_share">${[[0.06, '6 %'], [0.12, '12 %'], [0.2, '20 %']].map(([v, l]) => `<option value="${v}" ${+c.ticker_share === v ? 'selected' : ''}>${l}</option>`).join('')}</select> der Anfragen`,
       'Der Scanner sucht diese Werte zusätzlich gezielt bei Vinted (Marke + Modell in ihrer Kategorie). Das bringt mehr Daten und mehr erkannte Verkäufe je Wert – die Kurse werden genauer.'),
+    row('Kurs auf Abruf (Börse)', `bis zu <select data-k="nische_share">${[[0.1, '10 %'], [0.2, '20 %'], [0.3, '30 %'], [0.5, '50 %']].map(([v, l]) => `<option value="${v}" ${+c.nische_share === v ? 'selected' : ''}>${l}</option>`).join('')}</select> der Anfragen für deine Nischen`,
+      'So viel Tempo bekommen die vollständigen Durchläufe deiner Nischen (der erste Durchlauf einer neuen Nische bis zur Hälfte). Ungenutztes Tempo geht an die übrigen Abfragen. Bei normalem Tempo sind 20 % etwa 8.600 Anfragen am Tag.'),
     row('Markenpanel (Börse)', `<label class="check"><input type="checkbox" data-k="panel" ${c.panel !== false ? 'checked' : ''}> an</label>
       · <select data-k="panel_size">${[[50, 'die 50'], [100, 'die 100'], [150, 'die 150'], [250, 'die 250']].map(([v, l]) => `<option value="${v}" ${+c.panel_size === v ? 'selected' : ''}>${l} häufigsten Marken</option>`).join('')}</select>
       · <select data-k="panel_share">${[[0.1, '10 %'], [0.15, '15 %'], [0.25, '25 %']].map(([v, l]) => `<option value="${v}" ${+c.panel_share === v ? 'selected' : ''}>${l} der Anfragen</option>`).join('')}</select>
@@ -762,7 +790,7 @@ $('#form').addEventListener('click', async e => {
 
 
 // ---------- Börse ----------
-let bx = null, bp = null, bxKind = 'panel', bxLimit = 200, bxTimer;
+let bx = null, bp = null, nx = null, bxKind = 'nische', bxLimit = 200, bxTimer, nxTimer;
 const pctS = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(1).replace('.', ',') + ' %';
 const chg = v => v == null ? '<span class="flat">–</span>'
   : `<span class="${v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat'}">${v > 0.0049 ? '▲ ' : v < -0.0049 ? '▼ ' : ''}${pctS(v)}</span>`;
@@ -778,14 +806,29 @@ function spark(vals) {
 async function loadBoerse() {
   clearTimeout(bxTimer);
   try {
-    [bx, bp] = await Promise.all([api('/api/v3/boerse'), api('/api/v3/boerse/panel').catch(() => null)]);
+    [bx, bp, nx] = await Promise.all([api('/api/v3/boerse'), api('/api/v3/boerse/panel').catch(() => null),
+      api('/api/v3/nischen').catch(() => null)]);
     showErr(null); renderBoerse();
+    if (bxKind === 'nische') { clearTimeout(nxTimer); nxTimer = setTimeout(loadNischen, nx && nx.niches.some(n => n.running || !n.last_full) ? 8000 : 60000); }
   } catch (e) { showErr(e); }
   if (view === 'boerse') bxTimer = setTimeout(loadBoerse, bx && bx.busy ? 15000 : 120000);
 }
 function renderBoerse() {
   if (!bx) return;
   const st = bx.status || {}, note = $('#bxNote');
+  const isN = bxKind === 'nische';
+  $('#nxBox').hidden = !isN;
+  $('#bxIdx').style.display = isN ? 'none' : '';
+  $('#bxHow').style.display = isN ? 'none' : '';
+  [$('#bxRoot').closest('label'), $('#bxSort').closest('label'), $('#bxNew')].forEach(el => { el.style.display = isN ? 'none' : ''; });
+  $('#bxQ').placeholder = isN ? 'Deine Nischen durchsuchen' : 'Suchen, z. B. Dunk, Levi\'s 501, PlayStation';
+  if (isN) {
+    note.style.display = 'block';
+    note.innerHTML = nicheNote();
+    $('#bxStatus').textContent = nx ? `${num(nx.niches.length)} ${nx.niches.length === 1 ? 'Nische' : 'Nischen'}` : '';
+    renderNischen();
+    return;
+  }
   if (bxKind === 'panel') {
     note.style.display = 'block';
     note.innerHTML = panelNote();
@@ -905,8 +948,165 @@ function renderBxTable() {
     (rows.length > bxLimit ? `<div style="padding-top:8px"><button class="mini-btn" id="bxMore">${num(rows.length - bxLimit)} weitere anzeigen</button></div>` : '');
 }
 $('#bxKind').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; bxKind = b.dataset.k; bxLimit = 200;
-  $('#bxKind').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); renderBoerse(); });
-['#bxQ', '#bxRoot', '#bxSort'].forEach(s => $(s).addEventListener(s === '#bxQ' ? 'input' : 'change', () => { bxLimit = 200; if (bx) renderBxTable(); }));
+  $('#bxKind').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); renderBoerse(); if (bxKind === 'nische') loadNischen(); });
+['#bxQ', '#bxRoot', '#bxSort'].forEach(s => $(s).addEventListener(s === '#bxQ' ? 'input' : 'change', () => { bxLimit = 200; if (bx) { if (bxKind === 'nische') renderNischen(); else renderBxTable(); } }));
+
+// ---------- Kurs auf Abruf ----------
+const MIN_SALES = 5;
+async function loadNischen() {
+  clearTimeout(nxTimer);
+  try { nx = await api('/api/v3/nischen'); if (view === 'boerse' && bxKind === 'nische') renderBoerse(); } catch (e) { showErr(e); }
+  const busy = nx && nx.niches.some(n => n.running || !n.last_full);
+  if (view === 'boerse' && bxKind === 'nische') nxTimer = setTimeout(loadNischen, busy ? 8000 : 60000);
+}
+function nicheNote() {
+  const cap = nx ? ` Für Nischen nutzt der Scanner bis zu ${num(nx.capacity_day)} Anfragen am Tag; belegt sind etwa <b>${num(nx.cost_day)}</b>.` : '';
+  return '<b>Kurs auf Abruf.</b> Lege eine Nische an, z. B. Edwin › Jeans › 505. Der Scanner ruft ab dann regelmäßig <b>alle</b> aktiven Inserate davon ab und prüft jedes, das verschwindet: verkauft (mit Preis) oder gelöscht. '
+    + 'Der Kurs entsteht nur aus Verkaufspreisen. Ältere Verkäufe zeigt Vinted nicht, der Verlauf beginnt also mit dem Anlegen, plus dem, was der Scanner schon gesammelt hat.' + cap;
+}
+function nicheKurs(n) {
+  return n.kurs != null ? `<b>${eur(n.kurs)}</b><div class="small">${eur(n.lo)} – ${eur(n.hi)}</div>`
+    : `<span class="small">noch kein Kurs<br>${num(n.n60)} von ${MIN_SALES} Verkäufen</span>`;
+}
+function renderNischen() {
+  const q = $('#bxQ').value.trim().toLowerCase();
+  let rows = (nx && nx.niches) || [];
+  if (q) rows = rows.filter(n => n.name.toLowerCase().includes(q));
+  if (!rows.length) {
+    $('#bxTable').innerHTML = `<div class="small" style="padding:6px 0">${q ? 'Keine Nische passt zur Suche.' : 'Noch keine Nischen. Oben Marke, Kategorie und optional ein Modell wählen und „Kurs abrufen“ klicken.'}</div>`;
+    return;
+  }
+  $('#bxTable').innerHTML = `<table class="t"><tr><th>Nische</th><th class="num" title="Typischer Verkaufspreis (geschätzt bezahlt) im Zustand „sehr gut“">Kurs</th><th class="num">7 Tage</th><th class="num">30 Tage</th>
+    <th class="num">Verkäufe 30 T.</th><th class="num" title="Aktive Inserate, deren Titel passt">Angebote jetzt</th><th class="num" title="Neu eingestellt pro Tag, letzte 7 Tage">Uploads/Tag</th>
+    <th class="num" title="Median vom Einstellen bis zum Verkauf">Verkauft nach</th><th class="num" title="Anfragen bei Vinted pro Tag (Durchläufe und Nachprüfungen)">Anfragen/Tag</th></tr>` +
+    rows.map(n => `<tr class="click" data-niche="${esc(n.id)}">
+      <td>${esc(n.name)}<div class="small">${n.running ? '<span class="dot busy"></span>' : ''}${esc(n.state)}${n.err ? ' · <span style="color:var(--bad-ink)">Fehler beim letzten Abruf</span>' : ''}</div></td>
+      <td class="num">${nicheKurs(n)}</td><td class="num">${chg(n.chg7)}</td><td class="num">${chg(n.chg30)}</td>
+      <td class="num">${num(n.n30)}</td><td class="num">${num(n.open)}</td><td class="num">${(n.uploads_day || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })}</td>
+      <td class="num">${dur(n.hours_med)}</td><td class="num">${n.cost.day_measured != null ? num(n.cost.day_measured) : '~' + num(n.cost.day_est)}</td></tr>`).join('') + '</table>';
+}
+let nxCats = [], nxDeb = {};
+const debounce = (k, f, ms = 200) => { clearTimeout(nxDeb[k]); nxDeb[k] = setTimeout(f, ms); };
+function renderNxCats() {
+  $('#nxCats').innerHTML = nxCats.map((c, i) => `<span class="chip">${esc(c.path)}<button data-nxcat="${i}" title="Entfernen" aria-label="${esc(c.path)} entfernen">✕</button></span>`).join('');
+}
+$('#nxBrand').addEventListener('input', () => debounce('b', async () => {
+  const q = $('#nxBrand').value.trim(); if (q.length < 2) return;
+  try { const r = await api('/api/v3/nischen/marken?q=' + encodeURIComponent(q)); $('#nxBrands').innerHTML = r.brands.map(b => `<option value="${esc(b.name)}">`).join(''); } catch (e) {}
+}));
+async function nxSearchCats() {
+  const q = $('#nxCatQ').value.trim(), drop = $('#nxDrop');
+  if (q.length < 2) { drop.hidden = true; return; }
+  try {
+    const r = await api('/api/v3/nischen/kategorien?q=' + encodeURIComponent(q));
+    drop.innerHTML = r.cats.length ? r.cats.map(c => { const p = c.path.split(' › '); return `<button type="button" data-cid="${c.id}" data-path="${esc(c.path)}"><span>${esc(p.slice(0, -1).join(' › '))}${p.length > 1 ? ' › ' : ''}</span>${esc(p[p.length - 1])}</button>`; }).join('')
+      : '<div class="small" style="padding:8px 10px">Keine Kategorie gefunden</div>';
+    drop.hidden = false;
+  } catch (e) { drop.hidden = true; }
+}
+$('#nxCatQ').addEventListener('input', () => debounce('c', nxSearchCats));
+$('#nxCatQ').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); const b = $('#nxDrop button'); if (b && !$('#nxDrop').hidden) b.click(); }
+  if (e.key === 'ArrowDown') { const b = $('#nxDrop button'); if (b) { e.preventDefault(); b.focus(); } }
+  if (e.key === 'Escape') $('#nxDrop').hidden = true;
+});
+$('#nxDrop').addEventListener('keydown', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (e.key === 'ArrowDown' && b.nextElementSibling) { e.preventDefault(); b.nextElementSibling.focus(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); (b.previousElementSibling || $('#nxCatQ')).focus(); }
+});
+$('#nxDrop').addEventListener('click', e => {
+  const b = e.target.closest('button[data-cid]'); if (!b) return;
+  if (!nxCats.some(c => c.id === +b.dataset.cid) && nxCats.length < 5) nxCats.push({ id: +b.dataset.cid, path: b.dataset.path });
+  $('#nxCatQ').value = ''; $('#nxDrop').hidden = true; renderNxCats(); $('#nxCatQ').focus();
+});
+$('#nxCats').addEventListener('click', e => { const b = e.target.closest('[data-nxcat]'); if (b) { nxCats.splice(+b.dataset.nxcat, 1); renderNxCats(); } });
+document.addEventListener('click', e => { if (!e.target.closest('.nxf')) $('#nxDrop').hidden = true; });
+$('#nxGo').addEventListener('click', async () => {
+  const btn = $('#nxGo'), msg = $('#nxMsg');
+  btn.disabled = true; msg.textContent = '';
+  try {
+    const r = await api('/api/v3/nischen/neu', { brand: $('#nxBrand').value, cats: nxCats.map(c => c.id), model: $('#nxModel').value, excl: $('#nxExcl').value });
+    msg.textContent = `✓ „${r.niche.name}“ angelegt – der erste Durchlauf startet gleich. Bis alle Inserate erfasst sind, dauert es je nach Größe ein paar Minuten.`;
+    ['#nxBrand', '#nxModel', '#nxExcl'].forEach(s => { $(s).value = ''; }); nxCats = []; renderNxCats();
+    await loadNischen(); openNiche(r.niche.id);
+  } catch (e) { msg.innerHTML = `<span style="color:var(--bad-ink)">${esc(e.message)}</span>`; }
+  btn.disabled = false;
+});
+let nxOpen = null, nxSheetTimer;
+async function openNiche(id) {
+  nxOpen = id; clearTimeout(nxSheetTimer);
+  if ($('#sheet').hidden) { $('#sheet').hidden = false; document.body.style.overflow = 'hidden'; $('#sheetBody').innerHTML = '<div class="small">lädt …</div>'; }
+  try {
+    const d = await api('/api/v3/nischen/detail?id=' + encodeURIComponent(id));
+    if (nxOpen !== id || $('#sheet').hidden) return;
+    const y = $('.sheet-box').scrollTop;
+    $('#sheetBody').innerHTML = nicheHtml(d);
+    $('.sheet-box').scrollTop = y;
+    if (d.kurs != null && d.series.length) kursChart($('#kc'), d.series, false, { vol: 'n_sold', volLabel: 'Verkäufe pro Tag' });
+    if (d.running || !d.last_full) nxSheetTimer = setTimeout(() => { if (nxOpen === id && !$('#sheet').hidden) openNiche(id); }, 8000);
+  } catch (e) { $('#sheetBody').innerHTML = `<div class="error" style="display:block">${esc(e.message)}</div>`; }
+}
+function nicheHtml(d) {
+  const sp = d.spec, tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ''}</div></div>`;
+  const ask = d.ask, cond = d.cond || {}, ser = (d.series || []).filter(p => p.kurs != null);
+  const crit = [sp.brand ? `Marke <b>${esc(sp.brand)}</b>${sp.brand_id ? '' : ' (als Suchwort – Vinteds Marken-ID noch unbekannt)'}` : '',
+    sp.cats.length ? `Kategorie <b>${esc(sp.cats.map(c => c.path).join(', '))}</b> mit Unterkategorien` : '',
+    sp.words.length ? `Titel enthält <b>${esc(sp.words.join(' + '))}</b> als ganze Wörter` : '',
+    sp.excl.length ? `ohne <b>${esc(sp.excl.join(', '))}</b>` : ''].filter(Boolean).join(' · ');
+  return `<div class="dhead"><div><div class="small">Kurs auf Abruf · ${d.running ? '<span class="dot busy"></span>' : ''}${esc(d.state)}</div><h2 class="dname">${esc(d.name)}</h2></div>
+    <div class="dact"><a class="btn" href="${esc(d.vinted_url)}" target="_blank" rel="noopener">Auf Vinted ansehen</a><button class="btn" data-nxnow="${esc(d.id)}" ${d.running ? 'disabled' : ''}>Jetzt durchlaufen</button><button class="btn" data-nxdel="${esc(d.id)}">Löschen</button></div></div>
+    ${d.err ? `<div class="note">Der letzte Abruf ist fehlgeschlagen (${esc(d.err)}). Der Scanner versucht es von selbst erneut.</div>` : ''}
+    ${d.kurs != null ? `<div class="kline"><span class="big">${eur(d.kurs)}</span>${chg(d.chg7)}<span class="small">7 Tage</span>${chg(d.chg30)}<span class="small">30 Tage</span></div>
+      <div class="small">Kurs = typischer Verkaufspreis im Zustand „sehr gut“, geschätzt bezahlt (nach üblichen Preisvorschlägen), aus ${num(d.n60)} Verkäufen der letzten 60 Tage · 95-%-Spanne ${eur(d.lo)} – ${eur(d.hi)}</div>`
+      : `<div class="kline"><span class="nokurs">Noch kein Kurs</span></div><div class="small">Ein Kurs braucht mindestens ${MIN_SALES} erkannte Verkäufe in 60 Tagen, bisher ${num(d.n60)}.${ask ? ` Angebotspreise jetzt: ${eur(ask.p25)} – ${eur(ask.p75)}, Median ${eur(ask.med)} (${num(ask.n)} Inserate).` : ''}</div>`}
+    ${ser.length ? `<div class="panel kchart" style="margin-top:12px"><h3>Kursverlauf</h3>
+      <div class="legend"><span><i class="lg-line"></i>Kurs</span><span><i class="lg-band"></i>95-%-Spanne</span><span><i class="lg-dot"></i>Verkaufspreis des Tages (Median, auf „sehr gut“ umgerechnet)</span></div>
+      <div id="kc"></div><div class="tip"></div></div>` : ''}
+    <div class="tiles" style="margin-top:12px">
+      ${tile('Verkäufe erkannt', num(d.n30), `in 30 Tagen · ${num(d.n7)} in 7 Tagen`)}
+      ${tile('Verkaufspreis, Median 30 Tage', eur(d.med30), 'geschätzt bezahlt, Zustand „sehr gut“')}
+      ${tile('Angebote jetzt', num(d.open), ask ? `${eur(ask.p25)} – ${eur(ask.p75)} · ab ${eur(ask.min)}` : (d.last_full ? '' : 'erster Durchlauf läuft'))}
+      ${tile('Uploads pro Tag', (d.uploads_day || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 }), 'letzte 7 Tage, aus den Inserats-IDs geschätzt')}
+      ${tile('Verkauft nach (Median)', dur(d.hours_med), 'vom Einstellen bis zum Verkauf')}
+      ${tile('Anfragen bei Vinted', d.cost.day_measured != null ? num(d.cost.day_measured) + '/Tag' : '~' + num(d.cost.day_est) + '/Tag', `bisher ${num(d.cost.so_far)} · Durchläufe und Nachprüfungen`)}
+    </div>
+    <h2 class="sec">${d.kurs != null ? 'Jetzt unter Kurs · noch zu haben' : 'Günstigste Angebote · noch zu haben'}</h2>
+    ${d.offers.length ? `<div class="grid">${d.offers.map(o => `<div class="card"><a class="open" href="${esc(o.url)}" target="_blank" rel="noopener">
+      <div class="img">${o.image ? `<img loading="lazy" src="${esc(o.image)}" alt="" referrerpolicy="no-referrer">` : '<div class="noimg">Bild auf Vinted ansehen</div>'}${o.below != null ? `<div class="badges"><span class="badge ok">${Math.round(o.below * 100)} % unter Kurs</span></div>` : ''}</div>
+      <div class="body"><div class="profit"><b style="color:var(--text-primary)">${eur(o.price)}</b>${o.fair ? `<span>Kurs in diesem Zustand ${eur(o.fair)}</span>` : ''}</div>
+      <div class="title">${esc(o.title)}</div><div class="sub">${esc([o.size, o.cond].filter(Boolean).join(' · '))}${o.age_h != null ? ' · ' + ageMin(o.age_h * 60) : ''}</div>
+      <div class="calc">Kauf mit Gebühr und Versand <b>${eur(o.buy)}</b></div></div></a></div>`).join('')}</div>`
+      : `<div class="small">${d.kurs != null ? 'Gerade keine Inserate mehr als 15 % unter Kurs.' : 'Noch keine aktiven Inserate erfasst.'}</div>`}
+    <h2 class="sec">Zuletzt verkauft</h2>
+    <div class="panel">${d.sales.length ? table([
+      { h: 'Inserat', f: s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a><div class="small">${esc([s.size, s.cond].filter(Boolean).join(' · '))}</div>` },
+      { h: 'eingestellt für', n: 1, f: s => eur(s.list_price) },
+      { h: 'bezahlt, geschätzt', n: 1, f: s => s.paid != null && s.paid !== s.price ? `~${eur(s.paid)}<div class="small">angezeigt ${eur(s.price)}</div>` : eur(s.price) },
+      { h: 'verkauft nach', n: 1, f: s => dur(s.hours) }, { h: 'erkannt', n: 1, f: s => ago(s.ts) }], d.sales)
+      : '<div class="small" style="padding:6px 0">Noch keine Verkäufe erkannt. Sobald ein Inserat aus der Nische verschwindet, prüft der Scanner, ob es verkauft wurde.</div>'}</div>
+    <h2 class="sec">Was dazu zählt</h2>
+    <div class="small">${crit}. Zustand wird umgerechnet: neu ×${String(cond.neu ?? 1.2).replace('.', ',')}, sehr gut ×1, gebraucht ×${String(cond.gebraucht ?? 0.85).replace('.', ',')}. Zubehör, Defektes, Kinder- und Fake-Hinweise zählen nicht mit.
+      Wurde über einen Preisvorschlag billiger verkauft, zeigt Vinted das nicht – deshalb wird der übliche Preisvorschlag abgezogen (Einstellungen → Preisvorschläge).</div>
+    ${ser.length ? `<details class="tv"><summary>Tageswerte als Tabelle</summary>${table([
+      { h: 'Tag', f: p => dayLabel(p.day) }, { h: 'Kurs', n: 1, f: p => eur(p.kurs) }, { h: '95-%-Spanne', n: 1, f: p => `${eur(p.lo)} – ${eur(p.hi)}` },
+      { h: 'Verkäufe', n: 1, f: p => num(p.n_sold) }, { h: 'Verkauf (Median)', n: 1, f: p => eur(p.sold_med) }], ser.slice().reverse())}</details>` : ''}
+    ${(d.sweeps || []).length ? `<details class="tv"><summary>Letzte Abrufe</summary>${table([
+      { h: 'Zeit', f: w => ago(w.ts) }, { h: 'Art', f: w => ({ ende: 'vollständiger Durchlauf', neu: 'neueste Seite', marke: 'Marken-ID gesucht' })[w.kind] + (w.kind === 'ende' && !w.complete ? ' (unvollständig)' : '') },
+      { h: 'Anfragen', n: 1, f: w => w.kind === 'ende' ? '–' : num(w.pages) }, { h: 'passende Inserate', n: 1, f: w => num(w.seen) }, { h: 'neu', n: 1, f: w => num(w.new) }, { h: 'verschwunden', n: 1, f: w => num(w.gone) }], d.sweeps)}</details>` : ''}`;
+}
+document.addEventListener('click', async e => {
+  const row = e.target.closest('[data-niche]');
+  if (row) { openNiche(row.dataset.niche); return; }
+  const now = e.target.closest('[data-nxnow]');
+  if (now) { now.disabled = true; try { await api('/api/v3/nischen/jetzt', { id: now.dataset.nxnow }); setTimeout(() => openNiche(now.dataset.nxnow), 1500); } catch (err) { showErr(err); } return; }
+  const del = e.target.closest('[data-nxdel]');
+  if (del) {
+    if (!confirm('Diese Nische löschen? Sie wird dann nicht mehr verfolgt. Bereits erkannte Verkäufe bleiben in den Marktdaten.')) return;
+    try { await api('/api/v3/nischen/loeschen', { id: del.dataset.nxdel }); } catch (err) { showErr(err); return; }
+    closeSheet(); loadNischen();
+  }
+});
 $('#bxNew').addEventListener('click', () => openCustom());
 document.addEventListener('click', async e => {
   const pin = e.target.closest('[data-pin]');
@@ -935,7 +1135,7 @@ document.addEventListener('click', async e => {
 });
 
 // Detailansicht (Wert oder Index)
-function closeSheet() { $('#sheet').hidden = true; document.body.style.overflow = ''; }
+function closeSheet() { $('#sheet').hidden = true; document.body.style.overflow = ''; nxOpen = null; clearTimeout(nxSheetTimer); }
 $('#sheetX').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
@@ -1005,7 +1205,8 @@ function indexHtml(d) {
 }
 $('#sheetBody').addEventListener('click', e => { const a = e.target.closest('a[data-open]'); if (a) { e.preventDefault(); openDetail(a.dataset.open); } });
 // Kursverlauf: Linie mit 95-%-Spanne und Verkaufspunkten, darunter Angebote pro Tag (eigene Achse = eigenes Diagramm)
-function kursChart(el, ser, isIndex) {
+function kursChart(el, ser, isIndex, opts = {}) {
+  const VK = opts.vol || 'n_new', VL = opts.volLabel || 'neue Angebote pro Tag';
   const W = Math.max(300, el.clientWidth), H = 230, L = 54, R = 64, T = 10, B = 22, VH = 64;
   const t0 = Date.parse(ser[0].day), span = Math.max(1, (Date.parse(ser[ser.length - 1].day) - t0) / 864e5);
   const x = p => ser.length === 1 ? (L + W - R) / 2 : L + (W - L - R) * ((Date.parse(p.day) - t0) / 864e5) / span;
@@ -1028,12 +1229,12 @@ function kursChart(el, ser, isIndex) {
   g += `<line class="xh" id="kcx" x1="0" x2="0" y1="${T}" y2="${H - B}" style="display:none"/><rect fill="transparent" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" id="kchit"/>`;
   let v = '';
   if (!isIndex) {
-    const vmax = Math.max(1, ...ser.map(p => p.n_new)), slot = (W - L - R) / Math.max(1, span + 1), bw = Math.max(2, Math.min(24, slot - 2));
+    const vmax = Math.max(1, ...ser.map(p => p[VK] || 0)), slot = (W - L - R) / Math.max(1, span + 1), bw = Math.max(2, Math.min(24, slot - 2));
     const vy = n => 6 + (VH - 22) * (1 - n / vmax);
     v = `<line class="gl" x1="${L}" x2="${W - R}" y1="${VH - 16}" y2="${VH - 16}"/><text class="ax" x="${L - 6}" y="${vy(vmax) + 3}" text-anchor="end">${num(vmax)}</text>` +
-      ser.map(p => { const h = (VH - 16) - vy(p.n_new), r = Math.min(4, bw / 2, h); return p.n_new ? `<path d="M${x(p) - bw / 2},${VH - 16} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z" fill="var(--muted)"/>` : ''; }).join('');
+      ser.map(p => { const h = (VH - 16) - vy(p[VK] || 0), r = Math.min(4, bw / 2, h); return p[VK] ? `<path d="M${x(p) - bw / 2},${VH - 16} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z" fill="var(--muted)"/>` : ''; }).join('');
   }
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="height:${H}px">${g}</svg>` + (v ? `<div class="legend" style="margin-top:6px"><span><i class="lg-bar"></i>neue Angebote pro Tag</span></div><svg viewBox="0 0 ${W} ${VH}" style="height:${VH}px">${v}</svg>` : '');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="height:${H}px">${g}</svg>` + (v ? `<div class="legend" style="margin-top:6px"><span><i class="lg-bar"></i>${VL}</span></div><svg viewBox="0 0 ${W} ${VH}" style="height:${VH}px">${v}</svg>` : '');
   const svg = el.querySelector('svg'), tip = el.parentElement.querySelector('.tip'), xh = el.querySelector('#kcx');
   el.querySelector('#kchit').addEventListener('mousemove', e => {
     const rb = svg.getBoundingClientRect(), mx = (e.clientX - rb.left) * W / rb.width;
@@ -1041,7 +1242,7 @@ function kursChart(el, ser, isIndex) {
     xh.setAttribute('x1', x(best)); xh.setAttribute('x2', x(best)); xh.style.display = '';
     tip.innerHTML = `<b>${new Date(best.day + 'T12:00:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' })}</b><br>` + (isIndex
       ? `<i style="background:var(--series-1)"></i>Stand <b>${lvl(best.kurs)}</b> · ${num(best.members)} Werte`
-      : `<i style="background:var(--series-1)"></i>Kurs <b>${eur(best.kurs)}</b> (${eur(best.lo)} – ${eur(best.hi)})<br>${num(best.n_new)} neue Angebote${best.ask_med ? `, Median ${eur(best.ask_med)}` : ''}<br>` +
+      : `<i style="background:var(--series-1)"></i>Kurs <b>${eur(best.kurs)}</b> (${eur(best.lo)} – ${eur(best.hi)})<br>${VK === 'n_new' ? `${num(best.n_new)} neue Angebote${best.ask_med ? `, Median ${eur(best.ask_med)}` : ''}<br>` : ''}` +
         (best.n_sold ? `<i style="background:var(--series-2)"></i>${num(best.n_sold)} Verkäufe, Median ${eur(best.sold_med)}` : 'keine Verkäufe erkannt'));
     const pb = el.parentElement.getBoundingClientRect(); tip.style.display = 'block';
     tip.style.left = Math.min(e.clientX - pb.left + 14, pb.width - tip.offsetWidth - 6) + 'px'; tip.style.top = (e.clientY - pb.top - 12) + 'px';

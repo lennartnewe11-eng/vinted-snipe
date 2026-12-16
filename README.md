@@ -354,9 +354,60 @@ Die Börse macht aus den gesammelten Daten Kurse, wie bei Aktien, nur für Produ
   sobald die Daten so weit zurückreichen. Je länger der Scanner läuft, desto ruhiger und genauer
   werden die Kurse.
 
+### Kurs auf Abruf (Börse)
+
+Der Tab, der sich in der Börse zuerst öffnet. Du filterst wie bei Vinted, zum Beispiel
+**Edwin › Herren › Kleidung › Jeans › 505**, und bekommst dafür einen Kurs aus Verkaufspreisen und die
+letzten Verkäufe mit Link.
+
+* **Anlegen:** Marke (Vorschläge aus den gesammelten Daten), eine oder mehrere Kategorien (Suche über
+  alle Vinted-Kategorien, Unterkategorien zählen mit), optional ein Modell und Wörter, die nicht
+  vorkommen dürfen (z. B. „kinder, damen“). Was schon in der Datenbank liegt, wird sofort übernommen.
+* **Vollständige Verfolgung:** Der Scanner ruft regelmäßig *alle* aktiven Inserate der Nische ab, über
+  Vinteds Markenfilter, die Kategorie und das Modell als Suchwort. Über 960 Treffer (Vinteds Grenze je
+  Suche) wird in Preisbänder zerlegt. Die Bänder werden gespeichert, der nächste Durchlauf braucht
+  dann weniger Anfragen.
+* **Modell nur im Titel:** Vinteds Textsuche findet „505“ auch in Beschreibungen. Mitglied ist deshalb
+  nur, wessen Titel alle Modellwörter als ganze Wörter enthält.
+* **Verkäufe:** Fehlt ein Inserat im nächsten vollständigen Durchlauf, wird seine Seite vor allen
+  anderen Nachprüfungen geprüft: verkauft (mit Preis), gelöscht oder doch noch da. In belebten Nischen
+  (ab 6 Uploads am Tag) wird dazwischen stündlich, ab 48 am Tag halbstündlich die neueste Seite
+  abgefragt. So fallen auch Inserate auf, die zwischen zwei Durchläufen eingestellt und verkauft werden.
+* **Kurs:** nur aus Verkaufspreisen, geschätzt bezahlt (also nach dem üblichen Preisvorschlag) und auf
+  „sehr gut“ umgerechnet, geglättet wie die anderen Kurse. Ab 5 Verkäufen in 60 Tagen, vorher steht
+  „Noch kein Kurs“ mit der Spanne der aktuellen Angebotspreise.
+* **Detailansicht:** Kursverlauf mit Verkäufen pro Tag, Verkaufspreis (Median 30 Tage), aktive
+  Angebote, Uploads pro Tag, Zeit bis zum Verkauf, Inserate unter Kurs, die letzten Verkäufe mit Link
+  und was die Nische an Anfragen kostet.
+* **Tempo:** Nischen bekommen bis zu 20 % der Anfragen (Einstellungen → Kurs auf Abruf), der erste
+  Durchlauf einer neuen Nische bis zur Hälfte. Ein Durchlauf kostet je 96 Inserate eine Anfrage und
+  kommt alle 2 bis 12 Stunden, große Nischen seltener.
+
+Gemessen im Test gegen vinted.de:
+
+| Nische | Inserate | erster Durchlauf | Anfragen am Tag (geschätzt) |
+|---|---|---|---|
+| Edwin › Jeans › 505 | 21 | 3 Anfragen, Sekunden | etwa 12 |
+| Edwin › Jeans | rund 7.100 | 86 Anfragen, etwa 10 Min. | etwa 180 |
+| Levi's › Jeans › 501 | über 10.000 | über 140 Anfragen | einige Hundert |
+
+Bei normalem Tempo stehen für Nischen etwa 8.600 Anfragen am Tag bereit. Das reicht für viele kleine
+Nischen (Modelle) oder eine Handvoll großer.
+
+Grenzen:
+
+* **Kein Blick zurück:** Vinted zeigt keine alten Verkäufe. Der Verlauf beginnt mit dem Anlegen, dazu
+  kommt, was der Scanner vorher schon gesammelt hat.
+* **Preisvorschläge sind unsichtbar:** Vinted zeigt nur den zuletzt angezeigten Preis. Deshalb wird der
+  übliche Preisvorschlag abgezogen (Einstellungen → Preisvorschläge).
+* **Wenige Verkäufe:** Kleine Nischen haben wenige Verkäufe. Der Kurs ist dann eher ein Monats- als
+  ein Tageskurs.
+* **Modellerkennung über den Titel:** Wer „Edwin Jeans“ ohne Modellnummer einstellt, fehlt in
+  „Edwin › Jeans › 505“.
+
 ### Markenpanel (Börse)
 
-Das Markenpanel ist der Tab, der sich in der Börse zuerst öffnet. Es nimmt von jeder Panel-Marke
+Das Markenpanel ist der zweite Tab der Börse. Es nimmt von jeder Panel-Marke
 eine **gleich große, zufällige Stichprobe**. So entstehen Kurse, die nicht davon abhängen, wo der
 Scanner gerade sucht.
 

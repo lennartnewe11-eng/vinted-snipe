@@ -524,7 +524,7 @@ class Matcher:
 
 
 # ---------- Kurs und Indizes ----------
-def kurs_series(ticks: list[dict], ratio: float = 0.85) -> list[dict]:
+def kurs_series(ticks: list[dict], ratio: float = 0.85, sd_default: float = 0.45) -> list[dict]:
     """Kurs je Tag aus den Tageswerten (nach Tag sortiert). Siehe Modulbeschreibung.
 
     Vorwärts ein Kalman-Filter (lokales Niveau in Log-Preisen), danach rückwärts geglättet
@@ -545,7 +545,7 @@ def kurs_series(ticks: list[dict], ratio: float = 0.85) -> list[dict]:
         if r.get("ask_p25") and r.get("ask_p75") and r["ask_p25"] > 0:
             sd = math.log(r["ask_p75"] / r["ask_p25"]) / 1.349
         else:
-            sd = 0.45
+            sd = sd_default
         sd = min(1.0, max(0.15, sd))
         rows.append((r, y, sd * sd / w, w, w_sales))
     n = len(rows)

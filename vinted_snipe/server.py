@@ -221,6 +221,14 @@ class Handler(BaseHTTPRequestHandler):
                                      "url": _catalog_url(mk.query_for(q))}
                 return d
             self._run(run)
+        elif u.path == "/api/v3/nischen":
+            self._run(mk.niche.overview)
+        elif u.path == "/api/v3/nischen/detail":
+            self._run(lambda: mk.niche.detail(g("id")))
+        elif u.path == "/api/v3/nischen/kategorien":
+            self._run(lambda: {"cats": mk.niche.find_categories(g("q"))})
+        elif u.path == "/api/v3/nischen/marken":
+            self._run(lambda: {"brands": mk.niche.find_brands(g("q"))})
         elif u.path == "/api/v3/config":
             self._json(200, {**mk.config, "mode": self.app.mode, "backup_dir_effective": mk.backup_dir(),
                              "last_backup": mk.backup_info})
@@ -324,6 +332,21 @@ class Handler(BaseHTTPRequestHandler):
                 if act == "refresh":
                     mk.last_boerse = 0.0
                     mk._wake.set()
+                    return {"ok": True}
+                raise ValueError("unbekannte Aktion")
+            self._run(run)
+            return
+        if u.path.startswith("/api/v3/nischen/"):
+            def run():
+                body = self._body()
+                act = u.path.rsplit("/", 1)[1]
+                if act == "neu":
+                    return {"niche": mk.niche.create(body)}
+                if act == "loeschen":
+                    mk.niche.delete(str(body.get("id")))
+                    return {"ok": True}
+                if act == "jetzt":
+                    mk.niche.refresh(str(body.get("id")))
                     return {"ok": True}
                 raise ValueError("unbekannte Aktion")
             self._run(run)

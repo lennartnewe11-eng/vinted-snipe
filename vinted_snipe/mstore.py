@@ -162,6 +162,36 @@ CREATE TABLE IF NOT EXISTS panel_polls (
     prices    TEXT                     -- JSON [[Preis, Zustand], …] der frisch eingestellten
 );
 CREATE INDEX IF NOT EXISTS panel_polls_b ON panel_polls(brand_key, ts);
+
+-- Kurs auf Abruf: Nischen (Marke › Kategorie › Modell), die vollständig verfolgt werden
+CREATE TABLE IF NOT EXISTS niches (
+    id       TEXT PRIMARY KEY,
+    spec     TEXT NOT NULL,            -- JSON: Marke, Kategorien, Modellwörter, ausgeschlossene Wörter
+    state    TEXT,                     -- JSON: Preisbänder, laufender Durchlauf, Termine
+    created  REAL,
+    active   INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS niche_items (
+    niche      TEXT NOT NULL,
+    item       INTEGER NOT NULL,
+    first_seen REAL,
+    last_seen  REAL,                   -- zuletzt in einem Durchlauf gesehen
+    gone       REAL,                   -- fehlte im letzten vollständigen Durchlauf (dann nachgeprüft)
+    est_upload REAL,                   -- geschätzter Upload-Zeitpunkt (aus der Inserats-ID)
+    PRIMARY KEY (niche, item)
+);
+CREATE INDEX IF NOT EXISTS niche_items_item ON niche_items(item);
+CREATE TABLE IF NOT EXISTS niche_sweeps (
+    niche    TEXT NOT NULL,
+    ts       REAL NOT NULL,
+    kind     TEXT,                     -- voll | neu | marke
+    pages    INTEGER,                  -- Anfragen bei Vinted
+    n_seen   INTEGER,
+    n_new    INTEGER,
+    n_gone   INTEGER,
+    complete INTEGER
+);
+CREATE INDEX IF NOT EXISTS niche_sweeps_n ON niche_sweeps(niche, ts);
 """
 
 
@@ -203,6 +233,7 @@ class MarketStore:
         """Neue Inserate anlegen, bekannte auffrischen. Gibt die IDs der neuen zurück."""
         if not rows:
             return []
+        rows = list({r["id"]: r for r in rows}.values())   # dasselbe Inserat auf zwei Seiten: einmal
         with self.lock:
             ids = [r["id"] for r in rows]
             known = {r[0]: r for r in self._db.execute(
@@ -309,6 +340,10 @@ class MarketStore:
         Grundlage der Börse und genau so groß, wie das Tempo hergibt), dann Verschwundene, dann übrige
         fällige Stichproben."""
         queries = (
+            # Kurs auf Abruf: im vollständigen Durchlauf fehlende Inserate einer Nische
+            ("SELECT i.*, 1 AS _niche FROM items i JOIN niche_items n ON n.item = i.id "
+             "WHERE n.gone IS NOT NULL AND i.status = 'weg' AND (i.checked_at IS NULL OR i.checked_at < n.gone) "
+             "GROUP BY i.id ORDER BY MIN(n.gone) LIMIT ?", False),
             ("SELECT * FROM items WHERE panel IN (1,2) AND check_due IS NOT NULL AND check_due <= ? "
              "AND status IN ('aktiv','unklar','weg') ORDER BY check_due LIMIT ?", True),
             ("SELECT * FROM items WHERE status='weg' AND checked_at IS NULL ORDER BY COALESCE(value,0) DESC, "
@@ -337,6 +372,110 @@ class MarketStore:
             self._db.execute(
                 f"UPDATE items SET check_due=? WHERE checked_at IS NULL AND (check_due IS NULL OR check_due > ?) "
                 f"AND id IN ({','.join('?' * len(ids))})", (at, at, *ids))
+
+    # ---------- Kurs auf Abruf (Nischen) ----------
+    def niches(self) -> list[dict]:
+        with self.lock:
+            rows = self._db.execute("SELECT * FROM niches ORDER BY created").fetchall()
+        return [{"id": r["id"], "spec": json.loads(r["spec"]), "state": json.loads(r["state"] or "{}"),
+                 "created": r["created"], "active": r["active"]} for r in rows]
+
+    def put_niche(self, n: dict) -> None:
+        with self.lock:
+            self._db.execute("INSERT OR REPLACE INTO niches VALUES (?,?,?,?,?)",
+                             (n["id"], json.dumps(n["spec"]), json.dumps(n["state"]), n["created"], n["active"]))
+
+    def delete_niche(self, nid: str) -> None:
+        """Nische entfernen. Erkannte Verkäufe bleiben in ``sales``."""
+        with self.lock:
+            for t, col in (("niches", "id"), ("niche_items", "niche"), ("niche_sweeps", "niche")):
+                self._db.execute(f"DELETE FROM {t} WHERE {col}=?", (nid,))
+
+    def niche_seen(self, nid: str, members: list[tuple[int, float | None]], now: float) -> int:
+        """In einem Durchlauf gesehene Mitglieder (item, geschätzter Upload). Gibt die Zahl der neuen zurück."""
+        if not members:
+            return 0
+        with self.lock:
+            ids = [m[0] for m in members]
+            known = {r[0] for r in self._db.execute(
+                f"SELECT item FROM niche_items WHERE niche=? AND item IN ({','.join('?' * len(ids))})", (nid, *ids))}
+            self._db.execute("BEGIN")
+            try:
+                self._db.executemany("INSERT OR IGNORE INTO niche_items VALUES (?,?,?,?,NULL,?)",
+                                     [(nid, i, now, now, up) for i, up in members if i not in known])
+                self._db.executemany("UPDATE niche_items SET last_seen=?, gone=NULL WHERE niche=? AND item=?",
+                                     [(now, nid, i) for i in known])
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+        return len(set(ids) - known)
+
+    def niche_add(self, nid: str, rows: list[tuple]) -> int:
+        """Bekannte Inserate nachtragen: (item, first_seen, last_seen, gone, est_upload)."""
+        with self.lock:
+            return self._db.executemany("INSERT OR IGNORE INTO niche_items VALUES (?,?,?,?,?,?)",
+                                        [(nid, *r) for r in rows]).rowcount
+
+    def niche_missing(self, nid: str, before: float) -> list[int]:
+        with self.lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT item FROM niche_items WHERE niche=? AND gone IS NULL AND last_seen < ?", (nid, before))]
+
+    def niche_mark_gone(self, nid: str, ids: list[int], now: float) -> None:
+        if not ids:
+            return
+        with self.lock:
+            self._db.executemany("UPDATE niche_items SET gone=? WHERE niche=? AND item=? AND gone IS NULL",
+                                 [(now, nid, i) for i in ids])
+        self.mark_gone(ids, now)
+
+    def niche_open(self, nid: str) -> list[int]:
+        """Mitglieder, die zuletzt noch zu haben waren."""
+        with self.lock:
+            return [r[0] for r in self._db.execute("SELECT item FROM niche_items WHERE niche=? AND gone IS NULL",
+                                                   (nid,))]
+
+    def add_niche_sweep(self, nid: str, ts: float, kind: str, pages: int, n_seen: int, n_new: int, n_gone: int,
+                        complete: bool) -> None:
+        with self.lock:
+            self._db.execute("INSERT INTO niche_sweeps VALUES (?,?,?,?,?,?,?,?)",
+                             (nid, ts, kind, pages, n_seen, n_new, n_gone, int(complete)))
+
+    def niche_due_exists(self) -> bool:
+        with self.lock:
+            return bool(self._db.execute(
+                "SELECT 1 FROM niche_items n JOIN items i ON i.id = n.item WHERE n.gone IS NOT NULL "
+                "AND i.status = 'weg' AND (i.checked_at IS NULL OR i.checked_at < n.gone) LIMIT 1").fetchone())
+
+    def niche_members(self, nid: str) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT n.item, n.first_seen AS n_first, n.last_seen AS n_last, n.gone, n.est_upload, i.title, "
+                "i.price, i.fee, i.cond, i.size, i.image, i.status, i.favs FROM niche_items n "
+                "LEFT JOIN items i ON i.id = n.item WHERE n.niche=?", (nid,))]
+
+    def niche_sales(self, nid: str) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT s.*, n.est_upload FROM sales s JOIN niche_items n ON n.item = s.id WHERE n.niche=? "
+                "ORDER BY s.ts DESC", (nid,))]
+
+    def niche_cost(self, nid: str, since: float) -> tuple[int, int]:
+        """(Seitenabrufe, Nachprüfungen) seit ``since``."""
+        with self.lock:
+            pages = self._db.execute("SELECT COALESCE(SUM(pages),0) FROM niche_sweeps WHERE niche=? AND ts >= ?",
+                                     (nid, since)).fetchone()[0]
+            checks = self._db.execute(
+                "SELECT COUNT(*) FROM checks c JOIN niche_items n ON n.item = c.item_id AND n.niche=? "
+                "WHERE c.ts >= ? AND c.reason = 'nische'", (nid, since)).fetchone()[0]
+        return int(pages), int(checks)
+
+    def niche_counts(self) -> dict[str, tuple[int, int]]:
+        """Je Nische: (Mitglieder insgesamt, davon noch zu haben)."""
+        with self.lock:
+            return {r[0]: (r[1], r[2]) for r in self._db.execute(
+                "SELECT niche, COUNT(*), SUM(gone IS NULL) FROM niche_items GROUP BY niche")}
 
     # ---------- Markenpanel ----------
     def put_panel_poll(self, bk: str, ts: float, n: int, n_new: int, n_fresh: int, rate: float | None,
@@ -474,11 +613,14 @@ class MarketStore:
         with self.lock:
             self.archive(cutoff)
             # Inserate mit ausstehender Nachprüfung (Stichproben bis 7 Tage) bleiben bis dahin
-            n = self._db.execute("DELETE FROM items WHERE first_seen < ? AND (check_due IS NULL OR first_seen < ?)",
+            # Mitglieder verfolgter Nischen bleiben (ihr Verschwinden soll erkannt werden)
+            n = self._db.execute("DELETE FROM items WHERE first_seen < ? AND (check_due IS NULL OR first_seen < ?) "
+                                 "AND id NOT IN (SELECT item FROM niche_items)",
                                  (cutoff, now - 9 * 86400)).rowcount
             # Bilder nur so lange behalten, wie ein Inserat noch ein Deal werden kann (spart Platz)
             self._db.execute("UPDATE items SET image=NULL WHERE first_seen < ? AND image IS NOT NULL "
-                             "AND (profit IS NULL OR profit <= 0)", (now - 12 * 3600,))
+                             "AND (profit IS NULL OR profit <= 0) AND id NOT IN (SELECT item FROM niche_items)",
+                             (now - 12 * 3600,))
             self._db.execute("DELETE FROM checks WHERE ts < ?", (now - 120 * 86400,))
         return n
 
@@ -491,7 +633,8 @@ class MarketStore:
                 "WHERE first_seen < ? AND (status != 'aktiv' OR checked_at IS NOT NULL)", (before,)).rowcount
 
     # ---------- Sichern und Exportieren ----------
-    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings", "tickers", "ticks", "panel_polls")
+    BACKUP_TABLES = ("sales", "checks", "history", "daily", "settings", "tickers", "ticks", "panel_polls",
+                     "niches", "niche_items", "niche_sweeps")
 
     def backup(self, dest_dir, full: bool = False, keep: int = 14, now: float | None = None) -> dict:
         """Sicherung in eine eigene Datei. Standard: nur die dauerhaften Daten (Verkäufe, Prüfungen,

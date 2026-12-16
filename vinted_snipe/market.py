@@ -44,6 +44,7 @@ from .analysis import normalize
 from .boerse import REFRESH_EVERY as BOERSE_EVERY, Boerse
 from .words import is_junk, is_kids
 from . import panel as P
+from .nische import NicheTracker
 
 # Welche Teile des Katalogs gescannt werden: bei Mode die Unterkategorien (Jacken, Sneaker …),
 # sonst die Bereiche darunter. Kinderkleidung bleibt außen vor (wenig Wiederverkaufswert).
@@ -87,6 +88,7 @@ DEFAULT_CONFIG = {
     "panel_size": 150,       # so viele Marken (die häufigsten) …
     "panel_extra": [],       # … dazu diese (Markennamen)
     "panel_share": 0.15,     # Anteil der Anfragen für die Abrufe der Panel-Marken
+    "nische_share": 0.2,     # Anteil für „Kurs auf Abruf“: vollständige Durchläufe deiner Nischen
 }
 
 ROUND_SIZE = 10              # Deal-Runde: so viele der ergiebigsten Bereiche sofort abfragen
@@ -293,6 +295,7 @@ class MarketEngine:
                              host=lambda: "www." + _host(self.config["domain"]),
                              ship=lambda: self.config["ship_in"],
                              floor=lambda: self.config.get("min_price") or 0)
+        self.niche = NicheTracker(self)                # Kurs auf Abruf
 
     # ---------- Einstellungen ----------
     def update_config(self, changes: dict) -> dict:
@@ -324,6 +327,8 @@ class MarketEngine:
                 v = [str(x) for x in (v or [])]
             elif k == "offer_discount":
                 v = "auto" if str(v).strip().lower() in ("auto", "", "none") else max(0, min(40, int(float(v))))
+            elif k == "nische_share":
+                v = max(0.0, min(0.5, float(v)))
             elif k == "ticker_share":
                 v = max(0.0, min(0.4, float(v)))
             elif k == "watch_auto":
@@ -850,9 +855,12 @@ class MarketEngine:
         fc = FOCUS if self.focus(now) else {"check": 1.0, "deep": 1.0, "ticker": 1.0}
         # 1. Nachprüfungen (Verkäufe erkennen, Top-Deals bestätigen) – ihr Anteil am Tempo
         recent_checks = sum(1 for t in self.checks_done if now - t < 60)
-        backlog = bool(self.verify) or bool(self.id_learn) or self.store.has_due(now)
+        backlog = bool(self.verify) or bool(self.id_learn) or self.store.has_due(now) or (
+            bool(self.niche.niches) and self.niche.has_due())
         if recent_checks < budget * cfg["check_share"] * fc["check"] and rate < budget and backlog:
             self._submit("check", self.check_some)
+        # 1b. Kurs auf Abruf: Nischen vollständig durchlaufen (vom Nutzer angelegt, daher vor dem Übrigen)
+        rate += self.niche.tick(now, rate, budget, fc["ticker"])
         # 2. Tiefe Abrufe: Inserate länger beobachten, damit auch spätere Verkäufe auffallen
         recent_deep = sum(1 for t in self.deep_done if now - t < 60)
         skip = set(cfg.get("skip_segments") or [])
@@ -898,10 +906,11 @@ class MarketEngine:
         # Deals-Seite mit gewähltem Bereich offen: dessen Bereiche zuerst (sobald Vinted dort Neues hat),
         # das übrige Tempo wie sonst
         mine = self.focus_roots(now)
+        keep = self.niche.reserve(now, budget, fc["ticker"])      # Anteil der Nischen freihalten
         cands = sorted(((s.expected_gain(now, total), s) for s in self.segments.values() if s.id not in skip),
                        key=lambda x: (not (mine and x[1].root in mine and x[0] >= 0), -x[0]))
         for gain, seg in cands:
-            if gain < 0 or rate >= budget:
+            if gain < 0 or rate >= budget - keep:
                 break
             if self._submit("seg:" + seg.id, self.poll_segment, seg):
                 rate += 1 + (1 if seg.saturated >= 2 else 0)
@@ -1077,7 +1086,7 @@ class MarketEngine:
             item = due[0]
             panel_due = item.get("panel") == 2 or (item.get("panel") and item.get("check_due")
                                                    and item["check_due"] <= now + 60)
-            reason = ("weg" if item["status"] == "weg" and not panel_due else "erneut" if item["status"] == "unklar"
+            reason = ("nische" if item.get("_niche") else "weg" if item["status"] == "weg" and not panel_due else "erneut" if item["status"] == "unklar"
                       else "panel" if panel_due else "erneut" if item["checked_at"]
                       else "deal" if (item["profit"] or 0) >= 10 else "stichprobe")
         url = f"https://www.{_host(self.config['domain'])}/items/{item['id']}"
