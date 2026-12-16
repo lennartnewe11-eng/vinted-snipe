@@ -117,7 +117,7 @@ py -m vinted_snipe dienst start
 
 | Befehl | Was er tut |
 |---|---|
-| `py -m vinted_snipe dienst start` | einrichten und starten, auch nach einem Update |
+| `py -m vinted_snipe dienst start` | einrichten und starten, auch nach einem Update (fragt auch nach dem Server-Betrieb) |
 | `py -m vinted_snipe dienst status` | läuft er? Autostart, Zuklappen, Strom, letzte Protokollzeilen |
 | `py -m vinted_snipe dienst stop` | beenden, Autostart entfernen, Zuklappen wie vorher |
 | `py -m vinted_snipe dienst entfernen` | wie `stop`, dazu die Programmkopie löschen (die Daten bleiben) |
@@ -128,6 +128,86 @@ dann den Ordner `~/.vinted-snipe` (im Finder: Cmd + Shift + . zeigt versteckte O
 USB-Stick kopieren und auf dem Laptop nach `C:\Users\<Name>\.vinted-snipe` legen, bevor du dort
 `dienst start` ausführst. Den Unterordner `programm` brauchst du nicht. Läuft der Scanner danach auf dem
 Laptop, auf dem Mac nicht mehr starten: Zwei Scanner am selben Anschluss teilen sich Vinteds Tempo.
+
+## Zentraler Server auf einem alten Windows-PC
+
+Der alte PC sammelt rund um die Uhr die Marktdaten. Du und später Kunden öffnen Deals, Markt und Börse
+von anderen Geräten aus, **mit Name und Passwort**. Die anderen Geräte fragen Vinted dabei nie selbst
+ab: Sie lesen nur, was der Server gesammelt hat.
+
+**Einrichten** (Python und Programm wie oben unter „Windows-Laptop“, Schritte 1 und 2):
+
+```bash
+py -m vinted_snipe dienst start
+```
+
+`dienst start` fragt jetzt zusätzlich:
+
+1. **„Im Netz erreichbar?“** → `j`. Gibt es noch kein Konto, legst du direkt dein **Admin-Konto** an
+   (Name und Passwort, mind. 8 Zeichen). Dazu kommt eine Firewall-Regel „Vinted Snipe“ für den Port,
+   nur für private Netzwerke. Ist die Eingabeaufforderung nicht „als Administrator“ geöffnet, zeigt das
+   Programm den Befehl dafür an; alternativ beim ersten Start in der Windows-Sicherheitsabfrage
+   „Zugriff zulassen“ wählen.
+2. **„Schon beim Hochfahren starten, ohne Anmeldung?“** → `j`, wenn der PC nach einem Stromausfall oder
+   Windows-Update von selbst weiterlaufen soll. Windows fragt dann selbst nach deinem Windows-Passwort
+   (bei einem Microsoft-Konto das Kontopasswort, nicht die PIN) und speichert es in der Aufgabenplanung.
+   Klappt das nicht (meist fehlende Administratorrechte), läuft der Scanner wie bisher ab der Anmeldung.
+
+Am Ende steht die Adresse im Heimnetz, z. B. `http://192.168.178.20:8000`. Die öffnest du auf Handy oder
+Laptop im selben WLAN und meldest dich an.
+
+**Damit der PC dauerhaft läuft:**
+
+* **WLAN/LAN als „Privates Netzwerk“** einstellen (Einstellungen → Netzwerk und Internet → Eigenschaften).
+  In „öffentlichen“ Netzwerken greift die Firewall-Regel nicht.
+* **Energieoptionen:** Bildschirm aus ja, Energiesparmodus „Nie“ (der Scanner hält den PC zwar wach,
+  aber nur solange er läuft).
+* **Im BIOS/UEFI** „Restore on AC Power Loss“ bzw. „Power On after Power Failure“ einschalten, falls es
+  das gibt: Dann fährt der PC nach einem Stromausfall von selbst hoch.
+* **Feste Adresse im Router** (z. B. FRITZ!Box: „Diesem Netzwerkgerät immer die gleiche IPv4-Adresse
+  zuweisen“), damit sich die Adresse nicht ändert.
+* Status jederzeit: `py -m vinted_snipe dienst status` (zeigt Adresse im Netz und Zahl der Konten).
+
+**Konten** (Admin: alles; Kunde: Deals, Markt, Börse und eigene Kurse auf Abruf):
+
+| Befehl | Was er tut |
+|---|---|
+| `py -m vinted_snipe nutzer neu NAME --rolle admin` | Admin-Konto anlegen (fragt nach dem Passwort) |
+| `py -m vinted_snipe nutzer neu NAME --kurse 5` | Kunden-Konto, höchstens 5 Kurse auf Abruf (Standard 3) |
+| `py -m vinted_snipe nutzer liste` | alle Konten |
+| `py -m vinted_snipe nutzer passwort NAME` | neues Passwort setzen (meldet überall ab) |
+| `py -m vinted_snipe nutzer grenze NAME --kurse 10` | Grenze für Kurse ändern |
+| `py -m vinted_snipe nutzer loeschen NAME` | Konto löschen |
+
+Dasselbe geht in der Oberfläche unter **Einstellungen → Nutzer**. Jeder kann dort sein eigenes Passwort
+ändern.
+
+* **Kunden sehen nicht:** Einstellungen, Bereiche, Sicherungen, Exporte, Radar, Rechner-Details und die
+  Kurse anderer Kunden.
+* **Geteilte Kurse:** Legen zwei Kunden dieselbe Nische an (z. B. Edwin › Jeans › 505), fragt der Server
+  sie nur einmal bei Vinted ab. Hört einer auf, verfolgt der Server sie für den anderen weiter; verfolgt
+  sie niemand mehr, wird sie gelöscht.
+* **Schutz:** Passwörter werden nur als Hash gespeichert (PBKDF2), Anmeldungen gelten 30 Tage. Nach 5
+  falschen Passwörtern ist die Adresse 1 Minute gesperrt, danach länger. Ohne Admin-Konto startet das
+  Programm nicht im Netz, nur auf dem PC selbst (`http://localhost:8000`, wie bisher ohne Anmeldung).
+* Die Konten liegen in `konten.db` neben den übrigen Daten (`C:\Users\<Name>\.vinted-snipe`).
+
+**Von unterwegs erreichen** – den Router dafür **nicht** einfach öffnen (Portfreigabe): Die Verbindung
+wäre unverschlüsselt, das Passwort ginge im Klartext übers Internet.
+
+* **Für dich: Tailscale** (kostenlos für private Nutzung). Auf dem PC und deinem Handy/Laptop
+  installieren und mit demselben Konto anmelden. Dann erreichst du den PC über seinen Namen, z. B.
+  `http://alter-pc:8000`, verschlüsselt und nur von deinen Geräten aus. Klappt das nicht, im PC das
+  Tailscale-Netzwerk auf „Privat“ stellen oder die Firewall-Regel mit `profile=any` anlegen.
+* **Für Kunden: Cloudflare Tunnel** mit eigener Domain. Er verbindet `https://deine-domain.de` mit
+  `http://localhost:8000` auf dem PC, ohne Portfreigabe und mit HTTPS. `cloudflared` wird als
+  Windows-Dienst eingerichtet (`cloudflared.exe service install <TOKEN>` in einer Eingabeaufforderung
+  als Administrator) und aktualisiert sich unter Windows nicht selbst. Das Programm erkennt HTTPS
+  hinter dem Tunnel und setzt das Anmelde-Cookie dann nur für verschlüsselte Verbindungen.
+
+**Bevor zahlende Kunden dazukommen:** Vinteds Nutzungsbedingungen verbieten automatisierte Abrufe, und
+weiterverkaufte Marktdaten berühren Datenbankrecht und Datenschutz. Das vorher von einer Anwältin oder
+einem Anwalt für IT-Recht prüfen lassen.
 
 ## Markt-Scanner (Startseite)
 
@@ -641,6 +721,7 @@ python3 -m vinted_snipe search nike dunk low --pages 3 --size 42,42.5 --max-pric
 ```
 
 Alle Optionen: `python3 -m vinted_snipe search --help`.
+Im Heimnetz erreichbar (nur mit Admin-Konto, siehe „Zentraler Server“): `python3 -m vinted_snipe web --netz`.
 Weboberfläche mit eigener Datenbank oder anderem Port:
 `python3 -m vinted_snipe web --port 8080 --db ./meine.db`.
 

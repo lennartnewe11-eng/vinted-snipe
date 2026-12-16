@@ -53,7 +53,7 @@ VISUDO = "/usr/sbin/visudo"
 INSTALL = "/usr/bin/install"
 OPEN = "/usr/bin/open"
 
-DEFAULTS = {"zugeklappt": False, "mit_akku": False, "akku_min": 30}
+DEFAULTS = {"zugeklappt": False, "mit_akku": False, "akku_min": 30, "netz": False, "boot": False}
 LOG_MAX = 5_000_000          # Protokoll ab dieser Größe neu beginnen (die alte Datei bleibt als .1)
 
 
@@ -284,12 +284,16 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
 
 def running_instance(port: int) -> dict | None:
     """Antwortet unter dem Port schon Vinted Snipe? Dann dessen Status."""
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v3/pulse", timeout=3) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        return data if isinstance(data, dict) and "phase" in data else None
-    except (OSError, ValueError):
-        return None
+    # /api/v3/ping antwortet auch mit Konten ohne Anmeldung; ältere Versionen kennen nur /api/v3/pulse
+    for path in ("/api/v3/ping", "/api/v3/pulse"):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            if isinstance(data, dict) and "phase" in data:
+                return data
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def build_id() -> str:
@@ -615,6 +619,10 @@ def main(args) -> int:
             print("„dienst lauf“ gibt es nur unter Windows.")
             return 1
     if args.aktion == "start":
+        if sys.platform == "win32":
+            return d.start(port=args.port, zugeklappt=args.zugeklappt, mit_akku=args.mit_akku,
+                           akku_min=args.akku_min, open_browser=not args.no_browser,
+                           netz=getattr(args, "netz", None), boot=getattr(args, "beim_hochfahren", None))
         return d.start(port=args.port, zugeklappt=args.zugeklappt, mit_akku=args.mit_akku,
                        akku_min=args.akku_min, open_browser=not args.no_browser)
     if args.aktion == "stop":

@@ -198,7 +198,8 @@ class SupervisorTest(Base):
                                      running=lambda p: None), 0)
         self.assertEqual(len(started), 3)                        # zweimal abgestürzt, beim dritten Mal sauber beendet
         cmd, kw = started[0]
-        self.assertEqual(cmd[1:], ["-m", "vinted_snipe", "web", "--no-browser", "--port", "8000", "--dienst"])
+        self.assertEqual(cmd[1:], ["-m", "vinted_snipe", "web", "--no-browser", "--port", "8000", "--dienst",
+                                   "--db", str(self.data / "data.db")])
         self.assertEqual(kw["cwd"], str(self.data / "programm"))
         self.assertEqual(kw["env"]["PYTHONUTF8"], "1")
         self.assertEqual(kw["creationflags"], W.CREATE_NO_WINDOW)
@@ -270,9 +271,26 @@ class DienstWinTest(Base):
         self.popened.append(cmd)
         self.st.update(port=True, up={"phase": "scan", "rate": 30, "sales": 3, "system": {"dienst": True}})
 
-    def d(self, answer="j"):
-        return W.DienstWin(run=self.run_cmd, out=self.out.append, ask=lambda q: answer, power=self.pw,
-                           popen=self.popen, browser=self.opened.append, wait=lambda s: None)
+    def d(self, answer="j", answers=None, secrets=None, tty=None):
+        from vinted_snipe.konten import Konten
+        self.kt = getattr(self, "kt", None) or Konten(":memory:")
+        it = iter(answers or [])
+        sec = iter(secrets or [])
+
+        def ask(q):
+            self.asked.append(q)
+            if answers is not None:
+                return next(it)
+            return "n" if "Netz erreichbar" in q else answer     # Standard: kein Server-Betrieb
+        self.asked = []
+        return W.DienstWin(run=self.run_cmd, out=self.out.append, ask=ask, power=self.pw,
+                           popen=self.popen, browser=self.opened.append, wait=lambda s: None,
+                           secret=lambda q: next(sec), tty=tty or self.tty, lan=lambda: ["192.168.1.20"],
+                           konten=self.kt)
+
+    def tty(self, cmd):
+        self.calls.append(list(cmd))
+        return self.run_cmd(cmd)[0]
 
     def test_start_registers_task_and_starts(self):
         self.assertEqual(self.d().start(python=r"C:\Py\python.exe"), 0)
@@ -354,3 +372,57 @@ class DienstWinTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerModeTest(DienstWinTest):
+    """Alter PC als Server: im Netz erreichbar (nur mit Konten), Firewall, Start beim Hochfahren."""
+
+    def test_network_creates_admin_firewall_and_passes_host(self):
+        d = self.d(answers=["j", "j", "lennart", "n"], secrets=["geheim123", "geheim123"])
+        self.assertEqual(d.start(open_browser=False), 0)
+        self.assertEqual(self.kt.list()[0]["role"], "admin")
+        s = dienst.load_settings()
+        self.assertTrue(s["netz"])
+        self.assertFalse(s["boot"])
+        self.assertTrue(any(c[:5] == ["netsh", "advfirewall", "firewall", "add", "rule"] and "localport=8000" in c
+                            and "profile=private,domain" in c for c in self.calls))
+        self.assertIn("<LogonTrigger>", self.xml)
+        cmd = W.scanner_cmd("pythonw.exe", 8000, s)
+        self.assertEqual(cmd[-2:], ["--host", "0.0.0.0"])
+        self.assertIn("http://192.168.1.20:8000", "\n".join(self.out))
+
+    def test_network_without_admin_stays_local(self):
+        d = self.d(answers=["j", "j", "x", "j", "y", "j", "z"], secrets=["a"] * 6)
+        self.assertEqual(d.start(open_browser=False), 0)
+        self.assertFalse(dienst.load_settings()["netz"])
+        self.assertNotIn("--host", W.scanner_cmd("pythonw.exe", 8000, dienst.load_settings()))
+        self.assertFalse(any(c[:2] == ["netsh", "advfirewall"] for c in self.calls))
+
+    def test_boot_task_uses_password_logon_and_asks_windows(self):
+        self.kt = None
+        d = self.d(answers=["j"], secrets=[])
+        self.kt.add("lennart", "geheim123", "admin")
+        self.assertEqual(d.start(open_browser=False, netz=True, boot=True), 0)
+        self.assertIn("<BootTrigger>", self.xml)
+        self.assertIn("<LogonType>Password</LogonType>", self.xml)
+        create = [c for c in self.calls if c[:2] == ["schtasks", "/Create"]][0]
+        self.assertEqual(create[-5:], ["/RU", W.current_user(), "/RP", "*", "/F"])   # Windows fragt selbst
+        self.assertTrue(dienst.load_settings()["boot"])
+        self.assertIn("beim Hochfahren", "\n".join(self.out))
+
+    def test_boot_falls_back_to_logon_when_windows_refuses(self):
+        self.kt = None
+        d = self.d(answers=["j"], tty=lambda cmd: 1)
+        self.kt.add("lennart", "geheim123", "admin")
+        self.assertEqual(d.start(open_browser=False, netz=True, boot=True), 0)
+        self.assertIn("<LogonTrigger>", self.xml)
+        self.assertIn("nicht geklappt", "\n".join(self.out))
+
+    def test_status_shows_network_address(self):
+        s = dienst.load_settings()
+        s["netz"] = True
+        dienst.save_settings(s)
+        self.st.update(task=True, port=True, up={"phase": "scan", "rate": 30, "sales": 3, "network": True,
+                                                 "system": {"dienst": True}})
+        self.d().status()
+        self.assertIn("Im Netz:           http://192.168.1.20:8000", "\n".join(self.out))

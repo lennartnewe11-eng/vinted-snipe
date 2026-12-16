@@ -82,6 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="Weboberfläche starten (Standard)")
     w.add_argument("--host", default="127.0.0.1")
+    w.add_argument("--netz", action="store_true",
+                   help="im Heimnetz/Internet erreichbar machen (braucht ein Admin-Konto, siehe „nutzer“)")
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch öffnen")
     w.add_argument("--delay", type=float, default=1.0, help="Pause zwischen Seitenabrufen (Sek.)")
@@ -97,6 +99,15 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--mit-akku", action="store_true", help="zugeklappt auch ohne Netzteil weiterlaufen")
     d.add_argument("--akku-min", type=int, default=30, help="mit Akku nur bis zu diesem Ladestand (Prozent)")
     d.add_argument("--no-browser", action="store_true", help="Oberfläche danach nicht öffnen")
+    d.add_argument("--netz", choices=["ja", "nein"], help="Windows: im Netz erreichbar (Server-Betrieb, mit Anmeldung)")
+    d.add_argument("--beim-hochfahren", choices=["ja", "nein"], help="Windows: schon beim Hochfahren starten, ohne Anmeldung")
+
+    n = sub.add_parser("nutzer", help="Konten für den Server-Betrieb (Anmeldung mit Passwort)")
+    n.add_argument("aktion", choices=["neu", "liste", "loeschen", "passwort", "grenze"])
+    n.add_argument("name", nargs="?")
+    n.add_argument("--rolle", choices=["admin", "kunde"], default="kunde")
+    n.add_argument("--kurse", type=int, help="Kunden: höchstens so viele Kurse auf Abruf (Standard 3)")
+    n.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
 
     s = sub.add_parser("search", help="Suche in der Kommandozeile")
     s.add_argument("query", nargs="*", help="Suchbegriff, z. B. nike dunk")
@@ -136,6 +147,62 @@ def _console_safe() -> None:
             pass
 
 
+def _ask_password(confirm: bool = True) -> str:
+    import getpass
+    while True:
+        pw = getpass.getpass("Passwort (mind. 8 Zeichen, wird nicht angezeigt): ")
+        if len(pw) < 8:
+            print("Zu kurz – bitte mindestens 8 Zeichen.")
+            continue
+        if confirm and getpass.getpass("Passwort wiederholen: ") != pw:
+            print("Die beiden Eingaben stimmen nicht überein.")
+            continue
+        return pw
+
+
+def cmd_nutzer(a: argparse.Namespace) -> int:
+    from .konten import Konten, konten_path
+    from .store import DEFAULT_DB
+    kt = Konten(konten_path(a.db or DEFAULT_DB))
+    try:
+        if a.aktion == "liste":
+            us = kt.list()
+            if not us:
+                print("Noch keine Konten. Erstes Admin-Konto anlegen mit:  nutzer neu DEINNAME --rolle admin")
+            for u in us:
+                extra = f", höchstens {u['max_niches']} Kurse" if u["role"] == "kunde" else ""
+                print(f"  {u['name']:<24} {u['role']}{extra}")
+            return 0
+        if not a.name:
+            print("Bitte einen Namen angeben, z. B.:  nutzer neu lennart --rolle admin", file=sys.stderr)
+            return 2
+        if a.aktion == "neu":
+            role = a.rolle if kt.count() else "admin"
+            if role != a.rolle:
+                print("Das erste Konto wird ein Admin-Konto.")
+            u = kt.add(a.name, _ask_password(), role, a.kurse)
+            print(f"✓ Konto „{u['name']}“ angelegt ({u['role']}).")
+        elif a.aktion == "loeschen":
+            kt.delete(a.name)
+            print(f"✓ Konto „{a.name}“ gelöscht.")
+        elif a.aktion == "passwort":
+            kt.set_password(a.name, _ask_password())
+            print(f"✓ Neues Passwort für „{a.name}“ gesetzt. Alte Anmeldungen sind abgemeldet.")
+        elif a.aktion == "grenze":
+            if a.kurse is None:
+                print("Bitte mit --kurse ZAHL angeben.", file=sys.stderr)
+                return 2
+            kt.update(a.name, max_niches=a.kurse)
+            print(f"✓ „{a.name}“ kann jetzt höchstens {a.kurse} Kurse verfolgen.")
+        return 0
+    except ValueError as e:
+        print(f"Fehler: {e}", file=sys.stderr)
+        return 2
+    except (KeyboardInterrupt, EOFError):
+        print("\nAbgebrochen.")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     _console_safe()
     args = build_parser().parse_args(argv)
@@ -143,7 +210,12 @@ def main(argv: list[str] | None = None) -> int:
         from . import dienst
         if args.zugeklappt is not None:
             args.zugeklappt = args.zugeklappt == "ja"
+        for k in ("netz", "beim_hochfahren"):
+            if getattr(args, k) is not None:
+                setattr(args, k, getattr(args, k) == "ja")
         return dienst.main(args)
+    if args.cmd == "nutzer":
+        return cmd_nutzer(args)
     if args.cmd == "search":
         try:
             return cmd_search(args)
@@ -153,7 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     from .server import serve
     if args.cmd == "web":
         kw = {"db_path": args.db} if args.db else {}
-        serve(args.host, args.port, open_browser=not args.no_browser, delay=args.delay,
+        host = "0.0.0.0" if args.netz else args.host
+        serve(host, args.port, open_browser=not args.no_browser, delay=args.delay,
               service=args.dienst, keep_awake=not args.schlaf_erlauben, **kw)
     else:
         serve()

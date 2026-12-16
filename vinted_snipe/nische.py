@@ -80,6 +80,10 @@ def _list(v) -> list[str]:
     return [x.strip() for x in (v or []) if str(x).strip()]
 
 
+def _has(names, name: str | None) -> bool:
+    return bool(name) and any(o.lower() == name.lower() for o in (names or []))
+
+
 def make_spec(body: dict, catmap: dict[int, dict]) -> dict:
     """Eingaben prüfen und eine Nische beschreiben. ``catmap``: Kategorie-ID → {id, path, parent}."""
     brand = str(body.get("brand") or "").strip()
@@ -144,21 +148,32 @@ class NicheTracker:
             n["state"].pop("running", None)
 
     # ---------- Anlegen und Löschen ----------
-    def create(self, body: dict) -> dict:
+    def _spec(self, body: dict) -> dict:
         self.e.categories()
-        spec = make_spec(body, self.e.catmap or {int(c["id"]): c for c in self.e.cats})
+        return make_spec(body, self.e.catmap or {int(c["id"]): c for c in self.e.cats})
+
+    def create(self, body: dict, owner: str | None = None) -> dict:
+        """Nische anlegen (oder, wenn es sie schon gibt, für ``owner`` mitverfolgen).
+
+        Im Server-Betrieb verfolgen mehrere Konten dieselbe Nische gemeinsam: Vinted wird nur einmal
+        abgefragt, jedes Konto sieht nur die Nischen, die es selbst angelegt hat."""
+        spec = self._spec(body)
         nid = spec_id(spec)
         now = time.time()
         with self.lock:
             n = self.niches.get(nid)
             if n is None:
                 n = {"id": nid, "spec": spec, "state": {"next_full": 0}, "created": now, "active": 1}
+                if owner:
+                    n["state"]["owners"] = [owner]
                 self.niches[nid] = n
                 self.store.put_niche(n)
                 self.e._submit("local:nb:" + nid, self.backfill, nid, local=True)
             else:                               # schon da: gleich neu durchlaufen
                 n["active"] = 1
                 n["state"]["next_full"] = 0
+                if owner and not _has(n["state"].get("owners"), owner):
+                    n["state"].setdefault("owners", []).append(owner)
                 self.store.put_niche(n)
         self.e._wake.set()
         return self.summary(n)
@@ -167,6 +182,50 @@ class NicheTracker:
         with self.lock:
             self.niches.pop(nid, None)
         self.store.delete_niche(nid)
+
+    # ---------- Konten (Server-Betrieb) ----------
+    def owners(self, nid: str) -> list[str]:
+        n = self.niches.get(nid)
+        return list((n or {}).get("state", {}).get("owners") or [])
+
+    def is_owner(self, nid: str, name: str | None) -> bool:
+        return bool(name) and _has(self.owners(nid), name)
+
+    def owned(self, name: str | None) -> list[str]:
+        return [nid for nid in list(self.niches) if self.is_owner(nid, name)]
+
+    def can_add(self, name: str, body: dict, limit: int) -> bool:
+        """Darf ``name`` diese Nische noch anlegen? Mitverfolgen einer eigenen zählt nicht doppelt."""
+        try:
+            nid = spec_id(self._spec(body))
+        except ValueError:
+            return True                         # Fehlermeldung kommt gleich von create()
+        if self.is_owner(nid, name):
+            return True
+        return len(self.owned(name)) < limit
+
+    def release(self, nid: str, name: str) -> None:
+        """``name`` verfolgt die Nische nicht mehr. Verfolgt sie niemand mehr, wird sie gelöscht."""
+        n = self.niches.get(nid)
+        if not n:
+            return
+        rest = [o for o in n["state"].get("owners") or [] if o.lower() != name.lower()]
+        if rest:
+            n["state"]["owners"] = rest
+            self.store.put_niche(n)
+        else:
+            self.delete(nid)
+
+    def release_all(self, name: str) -> None:
+        for nid in self.owned(name):
+            self.release(nid, name)
+
+    def adopt(self, name: str) -> None:
+        """Nischen ohne Besitzer (angelegt, bevor es Konten gab) gehören ``name``."""
+        for n in list(self.niches.values()):
+            if not n["state"].get("owners"):
+                n["state"]["owners"] = [name]
+                self.store.put_niche(n)
 
     def refresh(self, nid: str) -> None:
         n = self.niches.get(nid)
@@ -598,10 +657,22 @@ class NicheTracker:
                 "last_full": st.get("last_full"), "next_full": st.get("next_full"),
                 "complete": st.get("last_full_complete"), "cost": self._cost(n, now), **k}
 
-    def overview(self) -> dict:
+    def overview(self, owner: str | None = None, viewer: str | None = None) -> dict:
+        """Alle Nischen – oder mit ``owner`` nur die eines Kontos (für Kunden)."""
         counts = self.store.niche_counts()
-        rows = [self.summary(n, counts) for n in list(self.niches.values())]
+        ns = [n for n in list(self.niches.values()) if owner is None or _has(n["state"].get("owners"), owner)]
+        rows = []
+        for n in ns:
+            r = self.summary(n, counts)
+            r["mine"] = viewer is None or _has(n["state"].get("owners"), viewer)
+            if owner is None:
+                r["owners"] = n["state"].get("owners") or []
+            rows.append(r)
         share = float(self.e.config.get("nische_share", 0.2))
+        if owner is not None:                  # Kunden: Kosten nur der eigenen, Kapazität des ganzen Servers
+            return {"niches": rows, "share": share,
+                    "capacity_day": round(self.e.budget_now * share * 1440),
+                    "cost_day": sum(r["cost"]["day_est"] for r in rows)}
         return {"niches": rows, "share": share,
                 "capacity_day": round(self.e.budget_now * share * 1440),
                 "cost_day": sum(r["cost"]["day_est"] for r in rows)}

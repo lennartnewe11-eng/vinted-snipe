@@ -19,6 +19,10 @@ Wie es funktioniert
 * **Zugeklappt:** Was beim Zuklappen passiert, ist eine Energieeinstellung. Auf Wunsch stellt der
   Scanner sie auf „Nichts unternehmen“ – nur am Netzteil (auf Wunsch auch mit Akku) und nur, solange er
   läuft. Beim Beenden stellt er den alten Wert wieder her.
+* **Server-Betrieb (alter PC):** Auf Wunsch ist die Oberfläche im Netz erreichbar – nur mit Anmeldung
+  (Konten, siehe ``nutzer``). Dazu kommt eine Firewall-Regel „Vinted Snipe“ für private Netzwerke. Mit
+  „auch ohne Anmeldung bei Windows“ startet der Scanner schon beim Hochfahren (Aufgabe mit gespeichertem
+  Windows-Passwort; das Passwort fragt Windows selbst ab, es geht nie durch dieses Programm).
 """
 
 from __future__ import annotations
@@ -242,25 +246,31 @@ class WinWachhalter:
 
 
 # ---------- Aufgabe (Autostart) ----------
-def task_xml(python: str, port: int, user: str) -> str:
-    """Aufgabe für die Aufgabenplanung: bei Anmeldung, ohne Fenster, auch mit Akku, ohne Zeitlimit
-    (Standard wären 3 Tage), nur eine Instanz."""
+def task_xml(python: str, port: int, user: str, boot: bool = False) -> str:
+    """Aufgabe für die Aufgabenplanung: bei Anmeldung (oder mit ``boot`` schon beim Hochfahren, dann mit
+    gespeichertem Passwort), ohne Fenster, auch mit Akku, ohne Zeitlimit (Standard wären 3 Tage), nur
+    eine Instanz."""
     prog = str(D.program_dir())
+    trigger = ("""    <BootTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT1M</Delay>
+    </BootTrigger>""" if boot else f"""    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{escape(user)}</UserId>
+    </LogonTrigger>""")
+    logon = "Password" if boot else "InteractiveToken"
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Vinted Snipe: Markt-Scanner im Dauerbetrieb. Beenden: {CMD} dienst stop</Description>
   </RegistrationInfo>
   <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>{escape(user)}</UserId>
-    </LogonTrigger>
+{trigger}
   </Triggers>
   <Principals>
     <Principal id="Author">
       <UserId>{escape(user)}</UserId>
-      <LogonType>InteractiveToken</LogonType>
+      <LogonType>{logon}</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -271,6 +281,7 @@ def task_xml(python: str, port: int, user: str) -> str:
     <AllowHardTerminate>true</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <DisallowStartOnRemoteAppSession>false</DisallowStartOnRemoteAppSession>
     <IdleSettings>
       <StopOnIdleEnd>false</StopOnIdleEnd>
       <RestartOnIdle>false</RestartOnIdle>
@@ -338,7 +349,7 @@ def supervise(port: int, python: str | None = None, popen=subprocess.Popen, slee
         while True:
             t0 = clock()
             log("Scanner wird gestartet")
-            child = popen([exe, "-m", "vinted_snipe", "web", "--no-browser", "--port", str(port), "--dienst"],
+            child = popen(scanner_cmd(exe, port, D.load_settings()),
                           cwd=str(D.program_dir()), env=child_env(), creationflags=CREATE_NO_WINDOW,
                           stdin=subprocess.DEVNULL)
             code = child.wait()
@@ -359,6 +370,28 @@ def supervise(port: int, python: str | None = None, popen=subprocess.Popen, slee
             pass
 
 
+def scanner_cmd(exe: str, port: int, settings: dict) -> list[str]:
+    """Befehl für den Scanner. Mit ``netz`` aus dem Heimnetz erreichbar (nur mit Konten, siehe server.serve).
+    Der Datenpfad steht fest drin: Beim Start vor der Anmeldung soll er nicht vom Umfeld abhängen."""
+    cmd = [exe, "-m", "vinted_snipe", "web", "--no-browser", "--port", str(port), "--dienst",
+           "--db", str(D.data_dir() / "data.db")]
+    if settings.get("netz"):
+        cmd += ["--host", "0.0.0.0"]
+    return cmd
+
+
+FW_RULE = "Vinted Snipe"
+
+
+def firewall_cmds(port: int) -> tuple[list[str], list[str], list[str]]:
+    """Firewall-Regel prüfen, anlegen, löschen (eingehend, TCP-Port, nur private Netzwerke und Domäne)."""
+    show = ["netsh", "advfirewall", "firewall", "show", "rule", f"name={FW_RULE}"]
+    add = ["netsh", "advfirewall", "firewall", "add", "rule", f"name={FW_RULE}", "dir=in", "action=allow",
+           "protocol=TCP", f"localport={int(port)}", "profile=private,domain"]
+    delete = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={FW_RULE}"]
+    return show, add, delete
+
+
 def watch_stop_flag(on_stop, interval: float = 2.0) -> threading.Thread:
     """Im Scanner (Dienst unter Windows): ``dienst.stop`` erscheint → sauber beenden wie bei Strg + C."""
     def loop():
@@ -377,9 +410,16 @@ class DienstWin:
     """Die Befehle hinter ``py -m vinted_snipe dienst …`` (Windows)."""
 
     def __init__(self, run=None, out=print, ask=input, power: WinPower | None = None, popen=subprocess.Popen,
-                 browser=webbrowser.open, wait=time.sleep):
+                 browser=webbrowser.open, wait=time.sleep, secret=None, tty=None, lan=None, konten=None):
         self.run = run or D._run
         self.out, self.ask = out, ask
+        import getpass
+        self.secret = secret or getpass.getpass
+        # Befehl mit Ein- und Ausgabe im Fenster (Windows fragt dort selbst nach dem Passwort)
+        self.tty = tty or (lambda cmd: subprocess.call(cmd))
+        from .server import lan_addresses
+        self.lan = lan or lan_addresses
+        self._konten = konten
         self.pw = power or WinPower(self.run)
         self.popen, self.browser, self.wait = popen, browser, wait
 
@@ -422,8 +462,60 @@ class DienstWin:
         self.wait(1.0)
         return not D.port_open(port)
 
+    def konten(self):
+        if self._konten is None:
+            from .konten import Konten, konten_path
+            self._konten = Konten(konten_path(D.data_dir() / "data.db"))
+        return self._konten
+
+    def _yes(self, question: str, default: bool) -> bool:
+        try:
+            a = self.ask(question + (" [J/n] " if default else " [j/N] ")).strip().lower()
+        except EOFError:
+            return default
+        return default if a == "" else a in ("j", "ja", "y", "yes")
+
+    def _ensure_admin(self) -> bool:
+        """Für den Netz-Betrieb: Gibt es ein Admin-Konto? Sonst jetzt anlegen."""
+        kt = self.konten()
+        if kt.count("admin"):
+            names = ", ".join(u["name"] for u in kt.list() if u["role"] == "admin")
+            self.out(f"   ✓ Admin-Konto vorhanden ({names})")
+            return True
+        self.out("   Im Netz geht nur mit Anmeldung. Lege jetzt dein Admin-Konto an (damit meldest du dich an\n"
+                 "   und legst später Konten für Kunden an).")
+        for _ in range(3):
+            try:
+                name = self.ask("   Name für dein Konto: ").strip()
+                pw = self.secret("   Passwort (mind. 8 Zeichen, wird nicht angezeigt): ")
+                if pw != self.secret("   Passwort wiederholen: "):
+                    self.out("   ✗ Die beiden Eingaben stimmen nicht überein.")
+                    continue
+                kt.add(name, pw, "admin")
+                self.out(f"   ✓ Admin-Konto „{name}“ angelegt")
+                return True
+            except ValueError as e:
+                self.out(f"   ✗ {e}")
+            except (EOFError, KeyboardInterrupt):
+                break
+        return False
+
+    def _firewall(self, port: int) -> bool:
+        show, add, delete = firewall_cmds(port)
+        self.run(delete)                        # alte Regel (evtl. anderer Port) ersetzen
+        code, out = self.run(add)
+        if code == 0:
+            self.out(f"   ✓ Firewall: Port {port} für private Netzwerke freigegeben")
+            return True
+        self.out("   – Die Firewall-Regel braucht Administratorrechte. Entweder diesen Befehl einmal in einer\n"
+                 "     Eingabeaufforderung „als Administrator ausführen“:\n"
+                 f"       netsh advfirewall firewall add rule name=\"{FW_RULE}\" dir=in action=allow protocol=TCP localport={port} profile=private,domain\n"
+                 "     oder beim ersten Start in der Windows-Sicherheitsabfrage „Zugriff zulassen“ (private Netzwerke) wählen.")
+        return False
+
     def start(self, port: int = 8000, zugeklappt: bool | None = None, mit_akku: bool = False,
-              akku_min: int = 30, open_browser: bool = True, python: str | None = None) -> int:
+              akku_min: int = 30, open_browser: bool = True, python: str | None = None,
+              netz: bool | None = None, boot: bool | None = None) -> int:
         self.out("Vinted Snipe – Dauerbetrieb einrichten\n")
         inst = D.running_instance(port)
         if inst and (self.autostart() or (inst.get("system") or {}).get("dienst")):
@@ -442,11 +534,11 @@ class DienstWin:
             stop_flag().unlink()
         except OSError:
             pass
-        self.out(f"1/3 Programm kopieren nach {D.program_dir()} …")
+        self.out(f"1/4 Programm kopieren nach {D.program_dir()} …")
         D.copy_program()
         self.out("   ✓ kopiert")
         s = D.load_settings()
-        self.out("2/3 Auch zugeklappt weiterlaufen?")
+        self.out("2/4 Auch zugeklappt weiterlaufen?")
         if zugeklappt is None:
             self.out("   Ein Laptop schläft beim Zuklappen normalerweise ein, dann pausiert der Scanner. Auf Wunsch\n"
                      "   stellt der Scanner „Beim Zuklappen: Nichts unternehmen“ ein – nur am Netzteil" +
@@ -466,14 +558,33 @@ class DienstWin:
         else:
             self.out("   – nein: zugeklappt schläft der Laptop wie gewohnt (aufgeklappt läuft der Scanner weiter)")
         s.update({"zugeklappt": bool(zugeklappt), "mit_akku": bool(mit_akku), "akku_min": int(akku_min)})
+        self.out("3/4 Server-Betrieb: von anderen Geräten erreichbar?")
+        if netz is None:
+            self.out("   Ja, wenn dieser PC als Server dauerhaft läuft und du (und später Kunden) vom Handy oder\n"
+                     "   Laptop aus zugreifen sollen. Dann geht es nur mit Anmeldung.")
+            netz = self._yes("   Im Netz erreichbar?", bool(s.get("netz")))
+        if netz and not self._ensure_admin():
+            self.out("   ✗ Ohne Admin-Konto bleibt die Oberfläche nur auf diesem PC erreichbar.")
+            netz = False
+        if netz:
+            self._firewall(port)
+            if boot is None:
+                self.out("   Startet Windows neu (Update, Stromausfall), läuft der Scanner normalerweise erst nach\n"
+                         "   der Anmeldung weiter. Er kann aber auch schon beim Hochfahren starten. Dafür speichert\n"
+                         "   Windows dein Windows-Passwort in der Aufgabenplanung (Windows fragt gleich selbst danach).")
+                boot = self._yes("   Schon beim Hochfahren starten, ohne Anmeldung?", bool(s.get("boot")))
+        else:
+            boot = False
+            self.out("   – nein: nur auf diesem PC (http://localhost:%d)" % port)
+        s.update({"netz": bool(netz), "boot": bool(boot)})
         D.save_settings(s)
-        self.out("3/3 Hintergrunddienst einrichten und starten …")
+        self.out("4/4 Hintergrunddienst einrichten und starten …")
         exe = pythonw(python)
-        how = self._register(exe, port)
+        how = self._register(exe, port, boot=bool(boot))
         if not how:
             self.out("   ✗ Windows hat den Autostart nicht angenommen. Details: " + CMD + " dienst log")
             return 1
-        if how == "aufgabe":
+        if how in ("aufgabe", "boot"):
             started = self.run(["schtasks", "/Run", "/TN", TASK])[0] == 0
         else:
             started = False
@@ -499,25 +610,44 @@ class DienstWin:
             return 1
         url = f"http://localhost:{port}"
         self.out("   ✓ läuft\n")
-        self.out("Fertig. Der Scanner läuft jetzt im Hintergrund – auch wenn du dieses Fenster schließt,\n"
-                 "und nach einem Neustart, sobald du dich bei Windows anmeldest." +
-                 ("" if how == "aufgabe" else "\n(Autostart über den Autostart-Ordner: bei der Anmeldung blitzt kurz ein Fenster auf.)"))
+        self.out("Fertig. Der Scanner läuft jetzt im Hintergrund – auch wenn du dieses Fenster schließt,\n" +
+                 ("und nach einem Neustart schon beim Hochfahren, ohne Anmeldung." if how == "boot" else
+                  "und nach einem Neustart, sobald du dich bei Windows anmeldest.") +
+                 ("" if how in ("aufgabe", "boot") else "\n(Autostart über den Autostart-Ordner: bei der Anmeldung blitzt kurz ein Fenster auf.)"))
         if zugeklappt:
             self.out("Zugeklappt läuft er weiter, solange der Laptop am Netzteil hängt" +
                      (f" oder der Akku über {akku_min} % hat" if mit_akku else "") + ".\n"
                      "Wichtig: Zugeklappt und wach wird ein Laptop warm. Nicht in eine Tasche oder unter eine\n"
                      "Decke legen, solange er am Netzteil läuft.")
-        self.out(f"\nOberfläche: {url}\nStatus:     {CMD} dienst status\nBeenden:    {CMD} dienst stop")
-        self.out("Tipp: Windows-Updates starten den Laptop manchmal neu. Der Scanner läuft dann erst weiter, wenn\n"
-                 "du dich wieder anmeldest.")
+        self.out(f"\nOberfläche: {url}")
+        if netz:
+            for ip in self.lan():
+                self.out(f"Im Netz:    http://{ip}:{port}   (von Handy/Laptop im selben WLAN, mit Anmeldung)")
+            self.out("Konten:     " + CMD + " nutzer neu NAME   (Kunde)  ·  " + CMD + " nutzer liste")
+        self.out(f"Status:     {CMD} dienst status\nBeenden:    {CMD} dienst stop")
+        if how != "boot":
+            self.out("Tipp: Windows-Updates starten den PC manchmal neu. Der Scanner läuft dann erst weiter, wenn\n"
+                     "du dich wieder anmeldest.")
         if open_browser:
             self.browser(url)
         return 0
 
-    def _register(self, exe: str, port: int) -> str | None:
-        """Autostart einrichten: Aufgabenplanung, sonst Autostart-Ordner."""
+    def _register(self, exe: str, port: int, boot: bool = False) -> str | None:
+        """Autostart einrichten: Aufgabenplanung (mit ``boot`` beim Hochfahren), sonst Autostart-Ordner."""
         p = task_xml_path()
         p.parent.mkdir(parents=True, exist_ok=True)
+        if boot:
+            user = current_user()
+            p.write_text(task_xml(exe, port, user, boot=True), encoding="utf-16")
+            self.out(f"   Windows fragt jetzt nach dem Passwort von „{user}“ (bei einem Microsoft-Konto das\n"
+                     "   Passwort des Microsoft-Kontos, nicht die PIN). Die Eingabe wird nicht angezeigt.")
+            # /RP * : schtasks fragt selbst im Fenster nach – das Passwort geht nicht durch Python
+            code = self.tty(["schtasks", "/Create", "/TN", TASK, "/XML", str(p), "/RU", user, "/RP", "*", "/F"])
+            if code == 0 and self.task_exists():
+                self.out("   ✓ Aufgabe „Vinted Snipe“ angelegt: startet beim Hochfahren, auch ohne Anmeldung")
+                return "boot"
+            self.out("   – Start beim Hochfahren hat nicht geklappt (falsches Passwort oder fehlende Rechte –\n"
+                     "     dann die Eingabeaufforderung „als Administrator ausführen“). Nehme den Start bei der Anmeldung.")
         p.write_text(task_xml(exe, port, current_user()), encoding="utf-16")
         code, out = self.run(["schtasks", "/Create", "/TN", TASK, "/XML", str(p), "/F"])
         if code == 0:
@@ -557,6 +687,7 @@ class DienstWin:
 
     def remove(self) -> int:
         self.stop(quiet=True)
+        self.run(firewall_cmds(8000)[2])           # Firewall-Regel (falls angelegt)
         shutil.rmtree(D.program_dir(), ignore_errors=True)
         for p in (D.settings_path(), task_xml_path(), stop_flag()):
             try:
@@ -572,9 +703,19 @@ class DienstWin:
         s = D.load_settings()
         self.out("Hintergrunddienst: " + ("läuft" if up and how else "eingerichtet, läuft aber gerade nicht" if how
                                          else "läuft nicht im Hintergrund" + (" (aber in einem Fenster)" if up else "")))
-        self.out("Autostart:         " + {"aufgabe": "Aufgabenplanung („Vinted Snipe“)",
-                                         "autostart-ordner": "Autostart-Ordner"}.get(how or "", "aus"))
+        self.out("Autostart:         " + ({"aufgabe": "Aufgabenplanung („Vinted Snipe“)" + (", beim Hochfahren" if s.get("boot") else ", bei der Anmeldung"),
+                                          "autostart-ordner": "Autostart-Ordner"}.get(how or "", "aus")))
         self.out("Oberfläche:        " + (f"http://localhost:{port} antwortet" if up else "antwortet nicht"))
+        if s.get("netz"):
+            net = (up or {}).get("network")
+            ips = self.lan()
+            self.out("Im Netz:           " + (", ".join(f"http://{ip}:{port}" for ip in ips) or "keine Netzwerkadresse gefunden") +
+                     ("" if net or not up else "  (läuft noch ohne Netz – „dienst start“ erneut ausführen)"))
+            try:
+                kt = self.konten()
+                self.out(f"Konten:            {kt.count('admin')} Admin, {kt.count('kunde')} Kunden")
+            except Exception:
+                pass
         if up:
             self.out(f"Scanner:           {up.get('phase')} · {up.get('rate')} Anfragen/Min. · "
                      f"{up.get('sales')} Verkäufe erkannt")

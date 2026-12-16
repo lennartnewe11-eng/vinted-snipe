@@ -38,6 +38,15 @@ nav a { white-space: nowrap; }
 nav a { text-decoration: none; color: var(--text-secondary); padding: 6px 11px; border-radius: 8px; cursor: pointer; }
 nav a.on { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
 nav a.old { font-size: 12px; }
+/* Konten: Kunden sehen nur, was sie bedienen dürfen */
+body.kunde .admin-only, body.kunde [data-pin], body.kunde [data-del], body.kunde [data-edit],
+body.kunde #bxNew, body.kunde #bxKind [data-k="pinned"], body.kunde #bxKind [data-k="eigen"] { display: none !important; }
+#me { display: none; align-items: center; gap: 6px; }
+#me.on { display: inline-flex; }
+#me button { font: inherit; font-size: 12px; background: none; border: 1px solid var(--border); color: var(--text-primary); border-radius: 7px; padding: 3px 8px; cursor: pointer; }
+.users td, .users th { padding: 6px 8px; }
+.uform { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 10px; }
+.uform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-secondary); }
 .live { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-secondary); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .dot.on { background: var(--good); }
@@ -211,12 +220,13 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
     <a data-v="deals" class="on">Deals</a>
     <a data-v="markt">Markt</a>
     <a data-v="boerse">Börse</a>
-    <a data-v="bereiche">Bereiche</a>
-    <a data-v="einst">Einstellungen</a>
-    <a class="old" href="/radar" title="Version 2: Radar mit eigenen Suchen">Radar (alt)</a>
+    <a data-v="bereiche" class="admin-only">Bereiche</a>
+    <a data-v="einst" id="navEinst">Einstellungen</a>
+    <a class="old admin-only" href="/radar" title="Version 2: Radar mit eigenen Suchen">Radar (alt)</a>
   </nav>
   <div class="live"><span id="pulse"><span class="dot"></span>verbinde …</span>
-    <button class="btn primary" id="refresh">↻ Aktualisieren</button></div>
+    <button class="btn primary" id="refresh">↻ Aktualisieren</button>
+    <span id="me"><span id="meName"></span><button id="logout" title="Abmelden">Abmelden</button></span></div>
 </div></header>
 <main>
   <div class="error" id="err"></div>
@@ -269,7 +279,7 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
     <h2 class="sec">Wie gut Verkäufe erfasst werden</h2>
     <div class="panel"><div id="track"></div></div>
     <h2 class="sec">Zuletzt erkannte Verkäufe</h2>
-    <div class="panel"><div id="recent"></div><div class="small" id="offerNote" style="padding-top:8px"></div><div class="small" style="padding-top:6px">Alle Verkäufe als Tabelle (mit Link): <a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf aller Inserate mit bekanntem Ausgang als CSV</a></div></div>
+    <div class="panel"><div id="recent"></div><div class="small" id="offerNote" style="padding-top:8px"></div><div class="small admin-only" style="padding-top:6px">Alle Verkäufe als Tabelle (mit Link): <a href="/api/v3/export?what=sales">Verkäufe als CSV</a> · <a href="/api/v3/export?what=history">Verlauf aller Inserate mit bekanntem Ausgang als CSV</a></div></div>
     <h2 class="sec">Marken mit den meisten Verkäufen (30 Tage)</h2>
     <div class="panel"><div id="brands"></div></div>
     <h2 class="sec">Bereiche</h2>
@@ -342,6 +352,7 @@ const ageMin = m => m < 1 ? 'gerade eben' : m < 60 ? `vor ${Math.round(m)} Min.`
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
   const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && d.login) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash); throw new Error('Bitte anmelden.'); }
   if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
   return d;
 }
@@ -733,7 +744,48 @@ function offerText(o) {
 }
 
 // ---------- Einstellungen ----------
+// ---------- Konto und Nutzer (Server-Betrieb) ----------
+let me = { role: 'admin', auth: false };
+const ROLE = { admin: 'Admin', kunde: 'Kunde' };
+function accountHtml() {
+  const row = (t, html, hint) => `<div class="row"><div>${t}</div><div>${html}${hint ? `<div class="small" style="margin-top:4px">${hint}</div>` : ''}</div></div>`;
+  const L = [];
+  if (me.auth) {
+    L.push(row('Dein Konto', `<b>${esc(me.name)}</b> · ${ROLE[me.role] || me.role}${me.role === 'kunde' ? ` · verfolgt ${me.niches} von ${me.max_niches} Kursen` : ''}`));
+    L.push(row('Passwort ändern', `<div class="uform"><label>bisheriges<input type="password" id="pwOld" autocomplete="current-password"></label><label>neues (mind. 8 Zeichen)<input type="password" id="pwNew" autocomplete="new-password"></label><button class="btn" id="pwGo">Ändern</button></div><div class="small" id="pwInfo"></div>`));
+  }
+  if (me.role === 'admin') {
+    L.push(row('Nutzer', `<div id="users"></div>
+      <div class="uform"><label>Name<input id="uName" autocomplete="off" maxlength="40"></label><label>Passwort (mind. 8 Zeichen)<input id="uPw" type="text" autocomplete="off"></label>
+      ${me.accounts ? `<label>Rolle<select id="uRole"><option value="kunde">Kunde</option><option value="admin">Admin</option></select></label><label>Kurse höchstens<input id="uMax" type="number" min="0" max="500" value="3" style="width:80px"></label>` : ''}
+      <button class="btn primary" id="uAdd">${me.accounts ? 'Konto anlegen' : 'Admin-Konto anlegen'}</button></div><div class="small" id="uInfo"></div>`,
+      me.accounts ? '<b>Kunden</b> sehen Deals, Markt und Börse und können eigene Kurse auf Abruf anlegen (bis zur Grenze). Einstellungen, Bereiche, Sicherungen und Exporte sehen nur Admins. Verfolgen zwei Kunden dieselbe Nische, fragt der Scanner sie nur einmal ab.'
+        : 'Noch kein Konto: Das Programm ist ohne Anmeldung offen, aber nur auf diesem Rechner erreichbar. Mit einem <b>Admin-Konto</b> kannst du es im Netz freigeben und Kunden-Konten anlegen. Danach meldest du dich mit Name und Passwort an.'));
+  }
+  return L.join('');
+}
+async function loadUsers() {
+  const el = $('#users'); if (!el || !me.accounts) return;
+  try {
+    const us = (await api('/api/v3/nutzer')).users;
+    el.innerHTML = `<table class="t users"><tr><th>Name</th><th>Rolle</th><th class="num">Kurse höchstens</th><th>Zuletzt angemeldet</th><th></th></tr>` + us.map(u => `<tr>
+      <td>${esc(u.name)}</td><td>${ROLE[u.role] || esc(u.role)}</td>
+      <td class="num">${u.role === 'kunde' ? `<input type="number" min="0" max="500" value="${u.max_niches}" data-umax="${esc(u.name)}" style="width:70px">` : '–'}</td>
+      <td>${u.last_login ? new Date(u.last_login * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie'}</td>
+      <td style="white-space:nowrap"><button class="mini-btn" data-upw="${esc(u.name)}">Neues Passwort</button>${u.name.toLowerCase() !== (me.name || '').toLowerCase() ? ` <button class="mini-btn" data-udel="${esc(u.name)}">Löschen</button>` : ''}</td></tr>`).join('') + '</table>';
+  } catch (e) { el.textContent = e.message; }
+}
+async function loadMe() {
+  try { me = await api('/api/v3/ich'); } catch (e) { return; }
+  document.body.classList.toggle('kunde', me.role === 'kunde');
+  $('#me').classList.toggle('on', !!me.auth);
+  $('#meName').textContent = me.auth ? me.name : '';
+  $('#navEinst').textContent = me.role === 'kunde' ? 'Konto' : 'Einstellungen';
+}
+$('#logout').addEventListener('click', async () => { try { await api('/api/v3/logout', {}); } catch (e) {} location.href = '/login'; });
+
 async function loadSettings() {
+  if (me.role === 'kunde') { $('#form').innerHTML = accountHtml(); return; }
   const c = await api('/api/v3/config');
   const row = (t, html, hint) => `<div class="row"><div>${t}</div><div>${html}${hint ? `<div class="small" style="margin-top:4px">${hint}</div>` : ''}</div></div>`;
   $('#form').innerHTML = [
@@ -770,13 +822,47 @@ async function loadSettings() {
     row('Kinderartikel', `<label class="check"><input type="checkbox" data-k="hide_kids" ${c.hide_kids ? 'checked' : ''}> ausblenden</label>`),
     row('Scanner', `<div class="seg" id="modeSeg"><button data-mode="markt" class="${c.mode === 'markt' ? 'on' : ''}">Markt-Scanner (neu)</button><button data-mode="radar" class="${c.mode === 'radar' ? 'on' : ''}">Radar mit eigenen Suchen (alt)</button></div>`, 'Es läuft immer nur einer, damit Vinted nicht bremst. Der Markt-Scanner ruft Vinted immer ohne Login ab. Das alte Radar findest du unter <a href="/radar">/radar</a>; ob es deinen Vinted-Login verwendet, stellst du unter <a href="/klassisch">/klassisch</a> → Profil & Quellen ein (standardmäßig aus).'),
   ].join('') + '<div class="small" id="saved" style="padding-top:10px"></div>';
+  $('#form').insertAdjacentHTML('afterbegin', accountHtml());
+  loadUsers();
 }
 $('#form').addEventListener('change', async e => {
+  const um = e.target.closest('[data-umax]');
+  if (um) { try { await api('/api/v3/nutzer/aendern', { name: um.dataset.umax, max_niches: um.value }); $('#uInfo').textContent = '✓ gespeichert'; } catch (err) { showErr(err); } return; }
   const el = e.target.closest('[data-k]'); if (!el) return;
   const v = el.type === 'checkbox' ? el.checked : el.value;
   try { await api('/api/v3/config', { [el.dataset.k]: v }); $('#saved').textContent = '✓ gespeichert'; } catch (err) { showErr(err); }
 });
 $('#form').addEventListener('click', async e => {
+  if (e.target.closest('#pwGo')) {
+    try {
+      await api('/api/v3/ich/passwort', { old: $('#pwOld').value, new: $('#pwNew').value });
+      $('#pwInfo').textContent = '✓ Passwort geändert – bitte neu anmelden.'; setTimeout(() => { location.href = '/login'; }, 1200);
+    } catch (err) { $('#pwInfo').textContent = err.message; }
+    return;
+  }
+  if (e.target.closest('#uAdd')) {
+    const first = !me.accounts;
+    try {
+      await api('/api/v3/nutzer/neu', { name: $('#uName').value, password: $('#uPw').value,
+        role: $('#uRole') ? $('#uRole').value : 'admin', max_niches: $('#uMax') ? $('#uMax').value : '' });
+      if (first) { location.href = '/login'; return; }      // ab jetzt mit Anmeldung
+      $('#uInfo').textContent = `✓ Konto „${$('#uName').value}“ angelegt. Name und Passwort gibst du der Person selbst weiter.`;
+      $('#uName').value = ''; $('#uPw').value = ''; loadUsers();
+    } catch (err) { $('#uInfo').textContent = err.message; }
+    return;
+  }
+  const upw = e.target.closest('[data-upw]');
+  if (upw) {
+    const pw = prompt(`Neues Passwort für „${upw.dataset.upw}“ (mind. 8 Zeichen):`); if (!pw) return;
+    try { await api('/api/v3/nutzer/passwort', { name: upw.dataset.upw, password: pw }); $('#uInfo').textContent = '✓ Passwort gesetzt, alte Anmeldungen sind abgemeldet.'; } catch (err) { $('#uInfo').textContent = err.message; }
+    return;
+  }
+  const udel = e.target.closest('[data-udel]');
+  if (udel) {
+    if (!confirm(`Konto „${udel.dataset.udel}“ löschen? Seine Kurse auf Abruf werden nicht mehr für dieses Konto verfolgt.`)) return;
+    try { await api('/api/v3/nutzer/loeschen', { name: udel.dataset.udel }); loadUsers(); } catch (err) { $('#uInfo').textContent = err.message; }
+    return;
+  }
   const bk = e.target.closest('[data-backup]');
   if (bk) {
     bk.disabled = true; $('#bkInfo').textContent = 'sichert …';
@@ -960,7 +1046,8 @@ async function loadNischen() {
   if (view === 'boerse' && bxKind === 'nische') nxTimer = setTimeout(loadNischen, busy ? 8000 : 60000);
 }
 function nicheNote() {
-  const cap = nx ? ` Für Nischen nutzt der Scanner bis zu ${num(nx.capacity_day)} Anfragen am Tag; belegt sind etwa <b>${num(nx.cost_day)}</b>.` : '';
+  const cap = me.role === 'kunde' ? ` Dein Konto kann bis zu <b>${num(me.max_niches)}</b> Kurse verfolgen (jetzt ${num(nx ? nx.niches.length : 0)}).`
+    : nx ? ` Für Nischen nutzt der Scanner bis zu ${num(nx.capacity_day)} Anfragen am Tag; belegt sind etwa <b>${num(nx.cost_day)}</b>.` : '';
   return '<b>Kurs auf Abruf.</b> Lege eine Nische an, z. B. Edwin › Jeans › 505. Der Scanner ruft ab dann regelmäßig <b>alle</b> aktiven Inserate davon ab und prüft jedes, das verschwindet: verkauft (mit Preis) oder gelöscht. '
     + 'Der Kurs entsteht nur aus Verkaufspreisen. Ältere Verkäufe zeigt Vinted nicht, der Verlauf beginnt also mit dem Anlegen, plus dem, was der Scanner schon gesammelt hat.' + cap;
 }
@@ -980,7 +1067,7 @@ function renderNischen() {
     <th class="num">Verkäufe 30 T.</th><th class="num" title="Aktive Inserate, deren Titel passt">Angebote jetzt</th><th class="num" title="Neu eingestellt pro Tag, letzte 7 Tage">Uploads/Tag</th>
     <th class="num" title="Median vom Einstellen bis zum Verkauf">Verkauft nach</th><th class="num" title="Anfragen bei Vinted pro Tag (Durchläufe und Nachprüfungen)">Anfragen/Tag</th></tr>` +
     rows.map(n => `<tr class="click" data-niche="${esc(n.id)}">
-      <td>${esc(n.name)}<div class="small">${n.running ? '<span class="dot busy"></span>' : ''}${esc(n.state)}${n.err ? ' · <span style="color:var(--bad-ink)">Fehler beim letzten Abruf</span>' : ''}</div></td>
+      <td>${esc(n.name)}<div class="small">${n.running ? '<span class="dot busy"></span>' : ''}${esc(n.state)}${n.err ? ' · <span style="color:var(--bad-ink)">Fehler beim letzten Abruf</span>' : ''}${n.owners && n.owners.length && me.accounts ? ` · für ${esc(n.owners.join(', '))}` : ''}</div></td>
       <td class="num">${nicheKurs(n)}</td><td class="num">${chg(n.chg7)}</td><td class="num">${chg(n.chg30)}</td>
       <td class="num">${num(n.n30)}</td><td class="num">${num(n.open)}</td><td class="num">${(n.uploads_day || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })}</td>
       <td class="num">${dur(n.hours_med)}</td><td class="num">${n.cost.day_measured != null ? num(n.cost.day_measured) : '~' + num(n.cost.day_est)}</td></tr>`).join('') + '</table>';
@@ -1055,7 +1142,7 @@ function nicheHtml(d) {
     sp.words.length ? `Titel enthält <b>${esc(sp.words.join(' + '))}</b> als ganze Wörter` : '',
     sp.excl.length ? `ohne <b>${esc(sp.excl.join(', '))}</b>` : ''].filter(Boolean).join(' · ');
   return `<div class="dhead"><div><div class="small">Kurs auf Abruf · ${d.running ? '<span class="dot busy"></span>' : ''}${esc(d.state)}</div><h2 class="dname">${esc(d.name)}</h2></div>
-    <div class="dact"><a class="btn" href="${esc(d.vinted_url)}" target="_blank" rel="noopener">Auf Vinted ansehen</a><button class="btn" data-nxnow="${esc(d.id)}" ${d.running ? 'disabled' : ''}>Jetzt durchlaufen</button><button class="btn" data-nxdel="${esc(d.id)}">Löschen</button></div></div>
+    <div class="dact"><a class="btn" href="${esc(d.vinted_url)}" target="_blank" rel="noopener">Auf Vinted ansehen</a><button class="btn" data-nxnow="${esc(d.id)}" ${d.running ? 'disabled' : ''}>Jetzt durchlaufen</button><button class="btn" data-nxdel="${esc(d.id)}">${me.role === 'kunde' ? 'Nicht mehr verfolgen' : 'Löschen'}</button></div></div>
     ${d.err ? `<div class="note">Der letzte Abruf ist fehlgeschlagen (${esc(d.err)}). Der Scanner versucht es von selbst erneut.</div>` : ''}
     ${d.kurs != null ? `<div class="kline"><span class="big">${eur(d.kurs)}</span>${chg(d.chg7)}<span class="small">7 Tage</span>${chg(d.chg30)}<span class="small">30 Tage</span></div>
       <div class="small">Kurs = typischer Verkaufspreis im Zustand „sehr gut“, geschätzt bezahlt (nach üblichen Preisvorschlägen), aus ${num(d.n60)} Verkäufen der letzten 60 Tage · 95-%-Spanne ${eur(d.lo)} – ${eur(d.hi)}</div>`
@@ -1102,7 +1189,7 @@ document.addEventListener('click', async e => {
   if (now) { now.disabled = true; try { await api('/api/v3/nischen/jetzt', { id: now.dataset.nxnow }); setTimeout(() => openNiche(now.dataset.nxnow), 1500); } catch (err) { showErr(err); } return; }
   const del = e.target.closest('[data-nxdel]');
   if (del) {
-    if (!confirm('Diese Nische löschen? Sie wird dann nicht mehr verfolgt. Bereits erkannte Verkäufe bleiben in den Marktdaten.')) return;
+    if (!confirm(me.role === 'kunde' ? 'Diesen Kurs nicht mehr verfolgen?' : 'Diese Nische löschen? Sie wird dann nicht mehr verfolgt (auch nicht für Kunden). Bereits erkannte Verkäufe bleiben in den Marktdaten.')) return;
     try { await api('/api/v3/nischen/loeschen', { id: del.dataset.nxdel }); } catch (err) { showErr(err); return; }
     closeSheet(); loadNischen();
   }
@@ -1326,6 +1413,7 @@ function winSystemHtml(s, cmds) {
 
 // ---------- Start ----------
 (async () => {
+  await loadMe();
   loadPulse(); setInterval(loadPulse, 5000);
   try {
     const segs = (await api('/api/v3/segments')).segments;

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .feed import DEFAULT_CONFIG, DEPTHS, SORTS
 from .insights import overview
+from .konten import Konten, konten_path
 from .market import MarketEngine
 from .mstore import MarketStore, market_db_path
 from .radar import RadarEngine
@@ -42,6 +43,9 @@ class App:
         self._insights: tuple[float, dict] | None = None
         self.build = ""
         self.wach = None                   # Wachhalter (Mac wach halten), setzt serve()
+        # Server-Betrieb: Konten mit Passwort. Ohne Konto läuft alles wie bisher, aber nur lokal.
+        self.konten = Konten(konten_path(db_path))
+        self.network = False               # True, wenn aus dem Netz erreichbar (setzt serve())
         if start_feed:
             self.set_mode(self.mode)
 
@@ -140,8 +144,24 @@ def _public_config(cfg: dict) -> dict:
     return out
 
 
+# Ohne Anmeldung erreichbar
+PUBLIC_GET = {"/login", "/api/v3/ping"}
+PUBLIC_POST = {"/api/v3/login", "/api/v3/logout"}
+# Was Kunden dürfen (alles andere nur Admins): lesen, Deal-Runden, eigene Nischen, eigenes Passwort
+KUNDE_GET = {"/", "/markt.html", "/api/v3/deals", "/api/v3/deals/round", "/api/v3/pulse", "/api/v3/market",
+             "/api/v3/boerse", "/api/v3/boerse/panel", "/api/v3/boerse/families", "/api/v3/boerse/detail",
+             "/api/v3/nischen", "/api/v3/nischen/detail", "/api/v3/nischen/kategorien",
+             "/api/v3/nischen/marken", "/api/v3/config", "/api/v3/ich", "/api/v3/segments"}
+KUNDE_POST = {"/api/v3/deals/round", "/api/v3/run", "/api/v3/nischen/neu", "/api/v3/nischen/loeschen",
+              "/api/v3/nischen/jetzt", "/api/v3/ich/passwort"}
+# Einstellungen, die Kunden sehen dürfen (keine Pfade, keine Sicherungen)
+KUNDE_CONFIG = ("domain", "min_price", "max_price", "ship_in", "offer_discount", "mode")
+COOKIE = "vs_session"
+
+
 class Handler(BaseHTTPRequestHandler):
     app: App
+    user: dict | None = None
 
     def log_message(self, fmt, *args):
         pass
@@ -166,18 +186,123 @@ class Handler(BaseHTTPRequestHandler):
     def _run(self, fn):
         try:
             self._json(200, fn())
+        except PermissionError as e:
+            self._json(403, {"error": str(e)})
         except (ValueError, KeyError, json.JSONDecodeError) as e:
             self._json(400, {"error": str(e)})
         except VintedError as e:
             self._json(502, {"error": str(e)})
 
+    # ---------- Anmeldung und Rechte ----------
+    def _token(self) -> str | None:
+        from http.cookies import SimpleCookie
+        try:
+            c = SimpleCookie(self.headers.get("Cookie") or "")
+        except Exception:
+            return None
+        m = c.get(COOKIE)
+        return m.value if m else None
+
+    def _client_addr(self) -> str:
+        # Über einen Tunnel (z. B. Cloudflare) kommt alles von 127.0.0.1: dann die weitergereichte Adresse
+        # – aber nur dann: sonst könnte jeder im Netz die Sperre nach Fehlversuchen mit einer erfundenen
+        # Adresse umgehen.
+        peer = self.client_address[0]
+        if peer not in ("127.0.0.1", "::1"):
+            return peer
+        fwd = self.headers.get("CF-Connecting-IP") or (self.headers.get("X-Forwarded-For") or "").split(",")[0]
+        return fwd.strip() or peer
+
+    def _secure(self) -> bool:
+        return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+    def _cookie(self, value: str, max_age: int) -> str:
+        return (f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+                + ("; Secure" if self._secure() else ""))
+
+    def _authorize(self, method: str, path: str) -> bool:
+        """Darf diese Anfrage durch? Sonst Antwort schicken und False zurückgeben."""
+        kt = self.app.konten
+        if not kt.count():
+            # Noch kein Konto: wie bisher ohne Anmeldung – serve() lässt das nur auf diesem Rechner zu
+            self.user = {"name": None, "role": "admin", "open": True}
+            return True
+        if (path in PUBLIC_GET and method == "GET") or (path in PUBLIC_POST and method == "POST"):
+            self.user = kt.session(self._token())
+            return True
+        self.user = kt.session(self._token())
+        if not self.user:
+            if method == "GET" and not path.startswith("/api/"):
+                nxt = urllib.parse.quote(self.path, safe="")
+                self.send_response(302)
+                self.send_header("Location", f"/login?next={nxt}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._json(401, {"error": "Bitte anmelden.", "login": True})
+            return False
+        if self.user["role"] == "admin":
+            return True
+        allowed = KUNDE_GET if method == "GET" else KUNDE_POST
+        if path in allowed:
+            return True
+        if method == "GET" and not path.startswith("/api/"):
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._json(403, {"error": "Dafür fehlen die Rechte (nur Admin)."})
+        return False
+
+    def _same_origin(self) -> bool:
+        """Schreibende Anfragen nur von der eigenen Seite (Schutz gegen fremde Webseiten)."""
+        origin = self.headers.get("Origin")
+        if not origin or origin == "null":
+            return origin is None
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+        return urllib.parse.urlparse(origin).netloc.lower() == host.lower()
+
+    def _is_kunde(self) -> bool:
+        return bool(self.user) and self.user.get("role") == "kunde"
+
+    def _owner(self) -> str | None:
+        return self.user.get("name") if self.user else None
+
+    def _ich(self) -> dict:
+        u = self.user or {}
+        mine = self.app.market.niche.owned(u.get("name")) if u.get("name") else None
+        return {"name": u.get("name"), "role": u.get("role"), "auth": not u.get("open"),
+                "max_niches": u.get("max_niches"), "niches": len(mine) if mine is not None else None,
+                "network": self.app.network, "accounts": self.app.konten.count()}
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         params = urllib.parse.parse_qs(u.query)
         g = lambda k, d="": (params.get(k) or [d])[0]
+        if not self._authorize("GET", u.path):
+            return
         eng = self.app.engine
         mk = self.app.market
-        if u.path in ("/", "/markt.html"):
+        if u.path == "/login":
+            if self.user and not self.user.get("open"):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send(200, (STATIC / "login.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path == "/api/v3/ping":
+            # Für „dienst status/start“: läuft hier Vinted Snipe? Ohne Anmeldung, daher nur das Nötigste.
+            p = mk.pulse()
+            self._json(200, {"phase": p.get("phase"), "rate": p.get("rate"), "sales": p.get("sales"),
+                             "build": self.app.build, "network": self.app.network,
+                             "system": {"dienst": bool((self.app.wach.status() if self.app.wach else {}).get("dienst"))}})
+        elif u.path == "/api/v3/ich":
+            self._json(200, self._ich())
+        elif u.path == "/api/v3/nutzer":
+            self._json(200, {"users": self.app.konten.list()})
+        elif u.path in ("/", "/markt.html"):
             self._send(200, (STATIC / "markt.html").read_bytes(), "text/html; charset=utf-8")
         elif u.path in ("/radar", "/app.html"):
             self._send(200, (STATIC / "app.html").read_bytes(), "text/html; charset=utf-8")
@@ -195,8 +320,14 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/v3/deals/round":
             self._run(mk.round_status)
         elif u.path == "/api/v3/pulse":
-            self._run(lambda: {**mk.pulse(), "mode": self.app.mode, "build": self.app.build,
-                               "system": self.app.wach.status() if self.app.wach else {}})
+            def run():
+                p = {**mk.pulse(), "mode": self.app.mode, "build": self.app.build,
+                     "system": self.app.wach.status() if self.app.wach else {}}
+                if self._is_kunde():           # Rechner-Details gehen Kunden nichts an
+                    p["system"] = {}
+                    p.pop("login", None)
+                return p
+            self._run(run)
         elif u.path == "/api/v3/market":
             self._run(self.app.insights)
         elif u.path == "/api/v3/segments":
@@ -222,16 +353,24 @@ class Handler(BaseHTTPRequestHandler):
                 return d
             self._run(run)
         elif u.path == "/api/v3/nischen":
-            self._run(mk.niche.overview)
+            self._run(lambda: mk.niche.overview(owner=self._owner() if self._is_kunde() else None,
+                                                viewer=self._owner()))
         elif u.path == "/api/v3/nischen/detail":
-            self._run(lambda: mk.niche.detail(g("id")))
+            def run():
+                if self._is_kunde() and not mk.niche.is_owner(g("id"), self._owner()):
+                    raise ValueError("Nische nicht gefunden")
+                return mk.niche.detail(g("id"))
+            self._run(run)
         elif u.path == "/api/v3/nischen/kategorien":
             self._run(lambda: {"cats": mk.niche.find_categories(g("q"))})
         elif u.path == "/api/v3/nischen/marken":
             self._run(lambda: {"brands": mk.niche.find_brands(g("q"))})
         elif u.path == "/api/v3/config":
-            self._json(200, {**mk.config, "mode": self.app.mode, "backup_dir_effective": mk.backup_dir(),
-                             "last_backup": mk.backup_info})
+            cfg = {**mk.config, "mode": self.app.mode, "backup_dir_effective": mk.backup_dir(),
+                   "last_backup": mk.backup_info}
+            if self._is_kunde():
+                cfg = {k: cfg.get(k) for k in KUNDE_CONFIG}
+            self._json(200, cfg)
         elif u.path == "/api/v3/export":
             what = g("what", "sales")
             if what not in ("sales", "history"):
@@ -297,8 +436,87 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        if not self._same_origin():
+            self._json(403, {"error": "Anfrage von fremder Seite abgelehnt."})
+            return
+        if not self._authorize("POST", u.path):
+            return
         eng = self.app.engine
         mk = self.app.market
+        kt = self.app.konten
+        if u.path == "/api/v3/login":
+            try:
+                body = self._body()
+                token, user = kt.login(str(body.get("name") or ""), str(body.get("password") or ""),
+                                       self._client_addr())
+            except PermissionError as e:
+                self._json(429, {"error": str(e)})
+                return
+            except (ValueError, json.JSONDecodeError) as e:
+                self._json(401, {"error": str(e)})
+                return
+            data = json.dumps({"ok": True, "name": user["name"], "role": user["role"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", self._cookie(token, 30 * 86400))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if u.path == "/api/v3/logout":
+            kt.logout(self._token())
+            data = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie", self._cookie("", 0))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if u.path == "/api/v3/ich/passwort":
+            def run():
+                if not self.user or not self.user.get("name"):
+                    raise ValueError("Ohne Konto gibt es kein Passwort zu ändern.")
+                body = self._body()
+                if not kt.verify(self.user["name"], str(body.get("old") or "")):
+                    raise ValueError("Das bisherige Passwort stimmt nicht.")
+                kt.set_password(self.user["name"], str(body.get("new") or ""))
+                return {"ok": True, "relogin": True}
+            self._run(run)
+            return
+        if u.path.startswith("/api/v3/nutzer/"):
+            def run():
+                body = self._body()
+                act = u.path.rsplit("/", 1)[1]
+                name = str(body.get("name") or "")
+                first = not kt.count()
+                if act == "neu":
+                    mx = body.get("max_niches")
+                    role = "admin" if first else str(body.get("role") or "kunde")
+                    user = kt.add(name, str(body.get("password") or ""), role,
+                                  None if mx in (None, "") else int(mx))
+                    if first and self.app.konten.count() == 1:
+                        # erstes Konto (Admin), angelegt auf diesem Rechner: der Besitzer der bisher
+                        # ohne Konto angelegten Nischen und gleich angemeldet
+                        mk.niche.adopt(user["name"])
+                    return {"user": user, "first": first}
+                if act == "loeschen":
+                    if self.user and name.lower() == (self.user.get("name") or "").lower():
+                        raise ValueError("Das eigene Konto kann nicht gelöscht werden.")
+                    kt.delete(name)
+                    mk.niche.release_all(name)
+                    return {"ok": True}
+                if act == "passwort":
+                    kt.set_password(name, str(body.get("password") or ""))
+                    return {"ok": True}
+                if act == "aendern":
+                    mx = body.get("max_niches")
+                    return {"user": kt.update(name, role=body.get("role") or None,
+                                              max_niches=None if mx in (None, "") else int(mx))}
+                raise ValueError("unbekannte Aktion")
+            self._run(run)
+            return
         if u.path == "/api/v3/config":
             def run():
                 cfg = mk.update_config(self._body())
@@ -340,13 +558,27 @@ class Handler(BaseHTTPRequestHandler):
             def run():
                 body = self._body()
                 act = u.path.rsplit("/", 1)[1]
+                nid = str(body.get("id"))
+                owner = self._owner()
                 if act == "neu":
-                    return {"niche": mk.niche.create(body)}
+                    if self._is_kunde():
+                        mx = self.user.get("max_niches") or 0
+                        if not mk.niche.can_add(owner, body, mx):
+                            raise PermissionError(f"Dein Konto kann höchstens {mx} Kurse verfolgen. "
+                                                  "Lösche einen anderen oder frag nach mehr.")
+                    return {"niche": mk.niche.create(body, owner=owner)}
                 if act == "loeschen":
-                    mk.niche.delete(str(body.get("id")))
+                    if self._is_kunde():
+                        if not mk.niche.is_owner(nid, owner):
+                            raise ValueError("Nische nicht gefunden")
+                        mk.niche.release(nid, owner)      # nur für sich; andere verfolgen sie weiter
+                    else:
+                        mk.niche.delete(nid)
                     return {"ok": True}
                 if act == "jetzt":
-                    mk.niche.refresh(str(body.get("id")))
+                    if self._is_kunde() and not mk.niche.is_owner(nid, owner):
+                        raise ValueError("Nische nicht gefunden")
+                    mk.niche.refresh(nid)
                     return {"ok": True}
                 raise ValueError("unbekannte Aktion")
             self._run(run)
@@ -444,6 +676,27 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"Not found", "text/plain")
 
 
+def lan_addresses() -> list[str]:
+    """IPv4-Adressen dieses Rechners im Heimnetz (für die Anzeige „im Netz erreichbar unter …“)."""
+    import socket
+    ips: list[str] = []
+    try:                                   # Trick: Route nach außen bestimmen, ohne etwas zu senden
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ips.append(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return [ip for ip in ips if not ip.startswith("127.")]
+
+
 class Server(ThreadingHTTPServer):
     # Unter Windows erlaubt SO_REUSEADDR einem zweiten Programm, denselben Port zu belegen – dort aus
     allow_reuse_address = sys.platform != "win32"
@@ -472,12 +725,25 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
         if open_browser:
             webbrowser.open(url)
         return
+    network = host not in ("127.0.0.1", "localhost", "::1")
+    if network:
+        # Aus dem Netz erreichbar nur mit Konten: sonst könnte jeder im Netz alles steuern
+        kt = Konten(konten_path(db_path))
+        if not kt.count("admin"):
+            print("Aus dem Netz erreichbar geht nur mit Anmeldung. Lege zuerst ein Admin-Konto an:\n"
+                  f"  {dienst.cmd_prefix()} nutzer neu DEINNAME --rolle admin")
+            raise SystemExit(2)
+        kt._db.close()
     Handler.app = App(db_path=db_path, delay=delay)
     Handler.app.build = dienst.build_id()
+    Handler.app.network = network
     httpd = Server((host, port), Handler)
     Handler.app.wach = dienst.wachhalter(service=service, enabled=keep_awake)   # erst, wenn der Port sicher ist
     Handler.app.wach.start()
     print(f"Vinted Snipe läuft auf {url}" + ("  (Hintergrunddienst)" if service else "  (Beenden mit Strg+C)"))
+    if network:
+        for ip in lan_addresses():
+            print(f"Im Netz erreichbar: http://{ip}:{port}/")
     print(f"Daten: {Handler.app.store.path}")
     print(f"Sicherungen: {Handler.app.market.backup_dir()}")
     if open_browser:
