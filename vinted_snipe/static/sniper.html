@@ -656,7 +656,7 @@ async function loadStats() {
   ].map(([lab, v]) => `<div class="tile"><div class="v">${v}</div><div class="l">${lab}</div></div>`).join("");
   if (status) $("idNote").textContent = status.id_samples >= 5
     ? `Gezählt ab dem Veröffentlichen: Den Vorlauf zwischen Inserats-ID und Veröffentlichung (zurzeit ${status.id_offset} s) hat der Sniper aus ${status.id_samples} geprüften Inseratsseiten gelernt und abgezogen.`
-    : `Gezählt ab der Inserats-ID, die Vinted schon beim Beginn des Hochladens vergibt – das Alter seit dem Veröffentlichen ist kürzer. Ab 5 geprüften Inseratsseiten rechnet der Sniper den Vorlauf heraus (bisher ${status.id_samples || 0}).`;
+    : `Gezählt ab dem Veröffentlichen, vorerst mit einem gemessenen Vorlauf von ${status.id_offset} s zwischen Inserats-ID und Veröffentlichung. Ab 5 geprüften Inseratsseiten lernt der Sniper den Vorlauf selbst (bisher ${status.id_samples || 0}).`;
   const max = Math.max(1, ...l.hist.map((h) => h.n));
   const labels = ["unter 30 s", "30–60 s", "1–1,5 Min.", "1,5–2 Min.", "2–3 Min.", "3–5 Min.", "5–10 Min.", "10–60 Min."];
   $("latHist").innerHTML = l.n ? l.hist.map((h, i) => `<div class="r" title="${h.n} Inserate"><span>${labels[i]}</span><span class="b" style="width:${(h.n / max) * 100}%"></span><span class="n">${h.n}</span></div>`).join("")

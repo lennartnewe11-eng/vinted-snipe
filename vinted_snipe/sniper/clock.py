@@ -216,6 +216,10 @@ def page_age(text: str | None) -> tuple[float, float] | None:
     return None
 
 
+# Vorlauf, bis eigene Abgleiche da sind: im Live-Test lag er im Median bei gut 1 Minute (13 Inseratsseiten).
+START_OFFSET = 60.0
+
+
 class IdClock:
     """Schätzt den Zeitpunkt des Hochladens aus der Inserats-ID.
 
@@ -228,8 +232,24 @@ class IdClock:
         self.id0: int | None = None      # Bezugspunkt: weitester Stand (ID minus Tempo × Zeit)
         self.t0 = 0.0
         self._samples: list[tuple[float, int]] = []
-        self.offset = 0.0                # Vorlauf zwischen ID-Vergabe und Veröffentlichung (gelernt)
+        self.offset = START_OFFSET       # Vorlauf zwischen ID-Vergabe und Veröffentlichung (gelernt)
         self._cal: deque = deque(maxlen=80)
+
+    def load_cal(self, values) -> None:
+        """Gespeicherte Abgleiche nach einem Neustart übernehmen."""
+        for v in values or []:
+            try:
+                self._cal.append(float(v))
+            except (TypeError, ValueError):
+                continue
+        self._update_offset()
+
+    def cal_values(self) -> list[float]:
+        return [round(v, 1) for v in self._cal]
+
+    def _update_offset(self) -> None:
+        if len(self._cal) >= 5:
+            self.offset = max(0.0, min(240.0, statistics.median(self._cal)))
 
     def calibrate(self, item_id: int, page_text: str | None, now: float | None = None) -> None:
         """Abgleich mit der Altersangabe der Inseratsseite (minutengenau)."""
@@ -239,8 +259,7 @@ class IdClock:
             return
         lo, hi = span
         self._cal.append(raw - (lo + hi) / 2)
-        if len(self._cal) >= 5:
-            self.offset = max(0.0, min(240.0, statistics.median(self._cal)))
+        self._update_offset()
 
     def see(self, max_id: int, t: float) -> None:
         """Neueste ID einer Antwort. Der Bezugspunkt ist die am weitesten fortgeschrittene Beobachtung."""

@@ -126,6 +126,7 @@ class SniperEngine:
         self.pkg_info: dict = {}
         self.watches: dict[str, Watch] = {}
         self.idclock = IdClock()
+        self.idclock.load_cal(store.get("idcal"))
         self.bucket = TokenBucket(self.cfg["rate"], now=now())
         self.pool = ThreadPoolExecutor(WORKERS, thread_name_prefix="sniper")
         self._lock = threading.RLock()
@@ -646,6 +647,7 @@ class SniperEngine:
                    "t": self.now(), "fav": d.favourites}
         if d.upload_text:
             self.idclock.calibrate(item_id, d.upload_text, checked["t"])
+            self.store.put("idcal", self.idclock.cal_values())
         est = h["est"]
         if self.val is not None and d.category_path:
             fam = self.family_of_path(d.category_path)

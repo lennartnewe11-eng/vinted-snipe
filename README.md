@@ -72,7 +72,8 @@ Der Server (Markt-Scanner) liefert das Paket unter `/api/v4/paket` nur an angeme
   gelernt werden.
 - **Alter ab Veröffentlichung:** Das Alter eines Inserats schätzt der Sniper aus der Inserats-ID.
   Die vergibt Vinted schon beim Beginn des Hochladens; den Vorlauf bis zur Veröffentlichung lernt der
-  Sniper aus geprüften Inseratsseiten („vor 2 Min.“) und zieht ihn ab.
+  Sniper aus geprüften Inseratsseiten („vor 2 Min.“) und zieht ihn ab. Bis 5 Seiten geprüft sind,
+  gilt der gemessene Startwert von 60 s; das Gelernte bleibt über Neustarts erhalten.
 - **Ausgangslage:** Was beim Start schon in einer Suche steht, wird bewertet und angezeigt („vom
   Start“), aber nicht gemeldet.
 - **Ältere, hochgeschobene Inserate** (laut ID älter als 1 Stunde) erscheinen in der Liste, lösen

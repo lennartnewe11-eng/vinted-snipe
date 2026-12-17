@@ -151,7 +151,7 @@ class ClockTest(unittest.TestCase):
     def test_id_clock_estimates_upload_time(self):
         ic = IdClock(rate=200)
         ic.see(1_000_000, 1000.0)
-        self.assertAlmostEqual(ic.age(1_000_000 - 2000, 1000.0), 10.0, delta=0.01)
+        self.assertAlmostEqual(ic.raw_age(1_000_000 - 2000, 1000.0), 10.0, delta=0.01)
         ic.see(1_000_000 + 200 * 5, 1003.0)                     # weiter fortgeschritten: neuer Bezugspunkt
         self.assertAlmostEqual(ic.created(1_000_000 + 1000), 1003.0, delta=0.01)
         ic.see(900_000, 1004.0)                                 # ältere Antwort verschiebt nichts
@@ -162,13 +162,20 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(page_age("wenigen Sek."), (0.0, 59.0))
         self.assertEqual(page_age("3 Min."), (180.0, 239.0))
         self.assertIsNone(page_age("5 h"))
+        from vinted_snipe.sniper.clock import START_OFFSET
         ic = IdClock(rate=200)
         ic.see(1_000_000, 1000.0)
+        self.assertEqual(ic.offset, START_OFFSET)                 # gemessener Startwert
         # Inseratsseiten sagen: veröffentlicht ~90 s später, als die ID verrät
         for k in range(6):
-            iid = 1_000_000 - 200 * (150 + k * 60)                # laut ID 150 s, 210 s, … alt
+            iid = 1_000_000 - 200 * (180 + k * 60)                # laut ID 180 s, 240 s, … alt
             ic.calibrate(iid, f"{1 + k} Min.", 1000.0)
-        self.assertAlmostEqual(ic.offset, 60.5, delta=1)
+            if k < 4:
+                self.assertEqual(ic.offset, START_OFFSET)         # unter 5 Abgleichen gilt der Startwert
+        self.assertAlmostEqual(ic.offset, 90.5, delta=1)
+        ic2 = IdClock(rate=200)
+        ic2.load_cal(ic.cal_values() + ["kaputt"])                # nach Neustart übernommen
+        self.assertAlmostEqual(ic2.offset, 90.5, delta=1)
         self.assertAlmostEqual(ic.age(1_000_000 - 200 * 150, 1000.0), 150 - ic.offset, delta=0.1)
         self.assertEqual(ic.raw_age(1_000_000 - 200 * 150, 1000.0), 150.0)
 
@@ -351,6 +358,12 @@ class EngineTest(unittest.TestCase):
         eng3 = SniperEngine(self.store, client=self.client, notifier=self.notes, now=self.clock, sleep=lambda s: None)
         eng3.set_package(package(), "datei")
         self.assertIsNone(next(iter(eng3.watches.values())).clock.base)
+
+    def test_learned_publish_delay_survives_restart(self):
+        self.store.put("idcal", [80.0, 85.0, 90.0, 95.0, 100.0])
+        eng2 = SniperEngine(self.store, client=self.client, notifier=self.notes, now=self.clock, sleep=lambda s: None)
+        self.assertEqual(eng2.idclock.offset, 90.0)
+        self.assertEqual(eng2.status()["id_samples"], 5)
 
     def test_old_bumped_listing_is_shown_but_not_alerted(self):
         w = self.watch()
