@@ -389,10 +389,30 @@ class Dienst:
             self.run([LAUNCHCTL, "unload", "-w", str(plist_path())])
 
     def bootstrap(self) -> bool:
-        code, out = self.run([LAUNCHCTL, "bootstrap", self.domain, str(plist_path())])
-        if code != 0:
-            code, out = self.run([LAUNCHCTL, "load", "-w", str(plist_path())])
-        return code == 0
+        """Dienst bei macOS anmelden. Direkt nach dem Abmelden lehnt launchd das oft kurz ab
+        („Bootstrap failed: 5“), und „launchctl load“ meldet Fehler nicht im Rückgabewert –
+        deshalb mehrmals versuchen und am Ende nachsehen, ob der Dienst wirklich angemeldet ist."""
+        self.last_error = ""
+        for attempt in range(6):
+            code, out = self.run([LAUNCHCTL, "bootstrap", self.domain, str(plist_path())])
+            if code == 0 and self.loaded()[0]:
+                return True
+            self.last_error = (out or "").strip()
+            if self.loaded()[0]:
+                return True
+            time.sleep(2 + attempt)
+        self.run([LAUNCHCTL, "load", "-w", str(plist_path())])
+        return self.loaded()[0]
+
+    def wait_unloaded(self, port: int, seconds: float = 120) -> None:
+        """Nach dem Abmelden warten, bis der alte Dienst wirklich beendet ist (er sichert noch)."""
+        end = time.time() + seconds
+        for _ in range(int(seconds * 4)):
+            if not self.loaded()[0] and not port_open(port):
+                return
+            if time.time() > end:
+                return
+            time.sleep(0.25)
 
     def sleep_disabled(self) -> bool | None:
         return parse_sleep_disabled(self.run([PMSET, "-g"])[1])
@@ -435,12 +455,10 @@ class Dienst:
         self.out("Vinted Snipe – Dauerbetrieb einrichten\n")
         was_loaded, _ = self.loaded()
         if was_loaded:
-            self.out("• Laufender Hintergrunddienst wird für das Update angehalten …")
+            self.out("• Laufender Hintergrunddienst wird für das Update angehalten (er sichert noch) …")
             self.bootout()
-            for _ in range(100):               # beim Beenden wird noch gesichert
-                if not port_open(port):
-                    break
-                time.sleep(0.25)
+            self.wait_unloaded(port)
+            time.sleep(2)                      # launchd braucht nach dem Abmelden einen Moment
         if port_open(port):
             if running_instance(port):
                 self.out("✗ Vinted Snipe läuft gerade in einem Terminal-Fenster. Beende es dort mit Strg + C\n"
@@ -481,15 +499,28 @@ class Dienst:
         with open(plist_path(), "wb") as f:
             plistlib.dump(plist_dict(python or sys.executable, port), f)
         if not self.bootstrap():
-            self.out("   ✗ macOS hat den Dienst nicht gestartet. Details: python3 -m vinted_snipe dienst status")
+            self.out("   ✗ macOS hat den Dienst nicht gestartet." +
+                     (f" Meldung: {self.last_error}" if getattr(self, "last_error", "") else ""))
+            self.out("   Führe denselben Befehl in einer Minute noch einmal aus. Hilft das nicht, starte den Mac neu.")
             return 1
-        up = None
-        for _ in range(60):
+        up, told, t0 = None, False, time.time()
+        for _ in range(360):                   # bis 3 Min.: große Datenbanken brauchen beim Start etwas
             up = running_instance(port)
             if up:
                 break
+            loaded, pid = self.loaded()
+            if not loaded:
+                break
+            if not told and time.time() - t0 > 15:
+                self.out("   … startet noch (die Datenbank wird vorbereitet, das kann ein bis zwei Minuten dauern)")
+                told = True
             time.sleep(0.5)
         if not up:
+            loaded, pid = self.loaded()
+            if loaded and pid:
+                self.out("   … läuft, braucht aber noch etwas zum Start. In ein, zwei Minuten prüfen mit:\n"
+                         "     python3 -m vinted_snipe dienst status")
+                return 0
             self.out("   ✗ Der Dienst antwortet nicht. Letzte Zeilen des Protokolls:")
             for line in tail(start_log_path(), 12) + tail(log_path(), 12):
                 self.out("     " + line)

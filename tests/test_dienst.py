@@ -318,11 +318,59 @@ class DienstTest(unittest.TestCase):
         self.assertEqual(self.dienst().start(open_browser=False), 1)
         self.assertIn("--port 8080", "\n".join(self.out))
 
-    def test_reports_when_service_does_not_answer(self):
+    def test_reports_when_macos_does_not_load_the_service(self):
+        # „launchctl load“ meldet Fehler nicht im Rückgabewert: nachsehen, ob der Dienst wirklich da ist
         d = self.dienst(answer="n")
-        d.run = lambda cmd, timeout=15: (0, "") if cmd[1] == "bootstrap" else self.run_cmd(cmd)
+        d.run = lambda cmd, timeout=15: (0, "") if cmd[1] in ("bootstrap", "load") else self.run_cmd(cmd)
+        self.assertEqual(d.start(open_browser=False), 1)
+        self.assertIn("nicht gestartet", "\n".join(self.out))
+
+    def test_bootstrap_retried_right_after_update(self):
+        # direkt nach dem Abmelden lehnt launchd das Anmelden kurz ab
+        self.st.update(loaded=True, port=True, up={"phase": "scan"}, rule=True)
+        fails = [2]
+
+        def run(cmd, timeout=15):
+            if cmd[0] == LAUNCHCTL and cmd[1] == "bootstrap" and fails[0]:
+                fails[0] -= 1
+                self.calls.append(list(cmd))
+                return 5, "Bootstrap failed: 5: Input/output error"
+            return self.run_cmd(cmd)
+        d = self.dienst(answer="n")
+        d.run = run
+        self.assertEqual(d.start(open_browser=False), 0)
+        self.assertEqual(sum(1 for c in self.calls if c[:2] == [LAUNCHCTL, "bootstrap"]), 3)
+        self.assertIn("✓ läuft", "\n".join(self.out))
+
+    def test_reports_when_service_crashes_at_start(self):
+        d = self.dienst(answer="n")
+
+        def run(cmd, timeout=15):
+            r = self.run_cmd(cmd)
+            if cmd[1] == "bootstrap":
+                self.st.update(up=None)
+                self.st["crash"] = 3
+            if cmd[1] == "print" and self.st.get("crash") is not None:
+                self.st["crash"] -= 1
+                if self.st["crash"] < 0:
+                    self.st["loaded"] = False
+                    return 113, "Could not find service"
+            return r
+        d.run = run
         self.assertEqual(d.start(open_browser=False), 1)
         self.assertIn("antwortet nicht", "\n".join(self.out))
+
+    def test_slow_start_is_not_an_error(self):
+        d = self.dienst(answer="n")
+
+        def run(cmd, timeout=15):
+            r = self.run_cmd(cmd)
+            if cmd[1] == "bootstrap":
+                self.st.update(up=None)                           # läuft (pid), antwortet aber noch nicht
+            return r
+        d.run = run
+        self.assertEqual(d.start(open_browser=False), 0)
+        self.assertIn("braucht aber noch etwas", "\n".join(self.out))
 
     def test_stop_restores_sleep(self):
         self.dienst(answer="n").start(open_browser=False)
