@@ -157,6 +157,21 @@ class ClockTest(unittest.TestCase):
         ic.see(900_000, 1004.0)                                 # ältere Antwort verschiebt nichts
         self.assertAlmostEqual(ic.created(1_000_000 + 1000), 1003.0, delta=0.01)
 
+    def test_id_clock_learns_publish_delay_from_item_pages(self):
+        from vinted_snipe.sniper.clock import page_age
+        self.assertEqual(page_age("wenigen Sek."), (0.0, 59.0))
+        self.assertEqual(page_age("3 Min."), (180.0, 239.0))
+        self.assertIsNone(page_age("5 h"))
+        ic = IdClock(rate=200)
+        ic.see(1_000_000, 1000.0)
+        # Inseratsseiten sagen: veröffentlicht ~90 s später, als die ID verrät
+        for k in range(6):
+            iid = 1_000_000 - 200 * (150 + k * 60)                # laut ID 150 s, 210 s, … alt
+            ic.calibrate(iid, f"{1 + k} Min.", 1000.0)
+        self.assertAlmostEqual(ic.offset, 60.5, delta=1)
+        self.assertAlmostEqual(ic.age(1_000_000 - 200 * 150, 1000.0), 150 - ic.offset, delta=0.1)
+        self.assertEqual(ic.raw_age(1_000_000 - 200 * 150, 1000.0), 150.0)
+
     def test_token_bucket(self):
         b = TokenBucket(30, burst=2, now=0.0)
         self.assertTrue(b.take(0.0))
@@ -323,6 +338,19 @@ class EngineTest(unittest.TestCase):
         self.clock.t += 5
         self.assertEqual(self.eng.handle(w, new, self.clock()), [])
         self.assertEqual(len(self.notes.sent), 1)
+
+    def test_learned_clock_survives_restart(self):
+        w = self.watch()
+        w.clock.base, w.clock.period = (1000.0, 1002.0), 121.5
+        self.eng._save_clocks(self.clock())
+        eng2 = SniperEngine(self.store, client=self.client, notifier=self.notes, now=self.clock, sleep=lambda s: None)
+        eng2.set_package(package(), "datei")
+        w2 = next(iter(eng2.watches.values()))
+        self.assertEqual((w2.clock.base, w2.clock.period), ((1000.0, 1002.0), 121.5))
+        self.clock.t += 7 * 3600                                  # zu alt: neu lernen
+        eng3 = SniperEngine(self.store, client=self.client, notifier=self.notes, now=self.clock, sleep=lambda s: None)
+        eng3.set_package(package(), "datei")
+        self.assertIsNone(next(iter(eng3.watches.values())).clock.base)
 
     def test_old_bumped_listing_is_shown_but_not_alerted(self):
         w = self.watch()

@@ -228,7 +228,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
     <div class="tiles" id="stTiles"></div>
     <div class="panel">
       <h2>Wie alt Inserate beim Fund waren <span class="small">geschätzt aus der Inserats-ID, letzte 24 Std.</span></h2>
-      <p class="small">Die ID vergibt Vinted schon, wenn jemand mit dem Hochladen beginnt. Veröffentlicht wird das Inserat meist 1–2 Minuten später – ab dann zählt das Rennen. Das echte Alter beim Fund ist also kürzer als hier gezeigt.</p>
+      <p class="small" id="idNote">Die ID vergibt Vinted schon, wenn jemand mit dem Hochladen beginnt; veröffentlicht wird das Inserat erst danach. Diesen Vorlauf lernt der Sniper aus geprüften Inseratsseiten („vor 2 Min.“) und rechnet ihn heraus.</p>
       <div class="hist" id="latHist"></div>
       <p class="small">Vinted zeigt neue Inserate in der öffentlichen Suche nur alle ~2 Minuten. Der Sniper fragt jede Suche kurz nach dieser Erneuerung ab – schneller geht es über die öffentliche Seite nicht.</p>
     </div>
@@ -654,6 +654,9 @@ async function loadStats() {
     ["Treffer", t.hits], ["Alarme", t.alerts], ["Gewinn in Treffern", eur(t.profit)],
     ["Alter beim Fund (Median)", dur(l.median)], ["… bei 90 %", dur(l.p90)], ["Bremsungen durch Vinted", t.throttled]
   ].map(([lab, v]) => `<div class="tile"><div class="v">${v}</div><div class="l">${lab}</div></div>`).join("");
+  if (status) $("idNote").textContent = status.id_samples >= 5
+    ? `Gezählt ab dem Veröffentlichen: Den Vorlauf zwischen Inserats-ID und Veröffentlichung (zurzeit ${status.id_offset} s) hat der Sniper aus ${status.id_samples} geprüften Inseratsseiten gelernt und abgezogen.`
+    : `Gezählt ab der Inserats-ID, die Vinted schon beim Beginn des Hochladens vergibt – das Alter seit dem Veröffentlichen ist kürzer. Ab 5 geprüften Inseratsseiten rechnet der Sniper den Vorlauf heraus (bisher ${status.id_samples || 0}).`;
   const max = Math.max(1, ...l.hist.map((h) => h.n));
   const labels = ["unter 30 s", "30–60 s", "1–1,5 Min.", "1,5–2 Min.", "2–3 Min.", "3–5 Min.", "5–10 Min.", "10–60 Min."];
   $("latHist").innerHTML = l.n ? l.hist.map((h, i) => `<div class="r" title="${h.n} Inserate"><span>${labels[i]}</span><span class="b" style="width:${(h.n / max) * 100}%"></span><span class="n">${h.n}</span></div>`).join("")

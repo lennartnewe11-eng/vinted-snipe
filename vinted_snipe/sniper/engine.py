@@ -38,6 +38,7 @@ GLOBAL_SEEN = 50_000
 OLD_AGE = 3600           # älter (laut ID): hochgeschobenes oder lange vorhandenes Inserat
 OLD_FLAG = "älteres Inserat (hochgeschoben)"
 MAX_WATCHES = 60
+CLOCK_KEEP = 6 * 3600    # gelernten Takt so lange über einen Neustart retten
 
 
 class TokenBucket:
@@ -294,6 +295,7 @@ class SniperEngine:
                     old.name, old.prio, old.fam_hint, old.filt, old.info = w.name, w.prio, w.fam_hint, w.filt, w.info
                     new[w.key] = old
                 else:
+                    self._restore_clock(w, self.now())
                     new[w.key] = w
             self.watches = new
         self._assign_tiers()
@@ -392,8 +394,25 @@ class SniperEngine:
             self.pool.submit(self._verify_safe, item_id, before)
         return wait
 
+    def _save_clocks(self, now: float) -> None:
+        """Gelernten Takt je Suchadresse merken: nach einem Neustart muss er nicht neu gelernt werden."""
+        with self._lock:
+            ws = list(self.watches.values())
+        saved = {k: v for k, v in (self.store.get("clocks") or {}).items() if now - v[3] < CLOCK_KEEP}
+        for w in ws:
+            if w.clock.base is not None:
+                saved[w.url] = [w.clock.base[0], w.clock.base[1], w.clock.period, now]
+        self.store.put("clocks", saved)
+
+    def _restore_clock(self, w: Watch, now: float) -> None:
+        v = (self.store.get("clocks") or {}).get(w.url)
+        if v and now - v[3] < CLOCK_KEEP:
+            w.clock.period = float(v[2])
+            w.clock.base = (float(v[0]), float(v[1]))
+
     def _housekeeping(self, now: float) -> None:
         self._restore_rate(now)
+        self._save_clocks(now)
         self._assign_tiers()
         self.store.cleanup(now)
         while len(self.global_seen) > GLOBAL_SEEN:
@@ -625,6 +644,8 @@ class SniperEngine:
                   else "verfügbar")
         checked = {"status": status, "upload": d.upload_text or None, "cats": d.category_path or [],
                    "t": self.now(), "fav": d.favourites}
+        if d.upload_text:
+            self.idclock.calibrate(item_id, d.upload_text, checked["t"])
         est = h["est"]
         if self.val is not None and d.category_path:
             fam = self.family_of_path(d.category_path)
@@ -694,4 +715,5 @@ class SniperEngine:
                 "latency": {"n": len(lat), "median": lat[len(lat) // 2] if lat else None,
                             "p90": lat[int(len(lat) * 0.9)] if lat else None},
                 "package": self.package_status(), "started": self.started or None,
-                "alerts": self.notifier.status() if self.notifier else None, "verify_queue": len(self.verify_q)}
+                "alerts": self.notifier.status() if self.notifier else None, "verify_queue": len(self.verify_q),
+                "id_offset": round(self.idclock.offset), "id_samples": len(self.idclock._cal)}

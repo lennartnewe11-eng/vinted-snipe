@@ -19,8 +19,10 @@ hochgeladen wurde – und damit, wie schnell der Sniper es gemeldet hat.
 
 from __future__ import annotations
 
+import re
+import statistics
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 DEFAULT_PERIOD = 122.0
 MIN_PERIOD, MAX_PERIOD = 90.0, 180.0
@@ -202,14 +204,43 @@ class PhaseClock:
                 "ratio": round(self.change_ratio(), 2)}
 
 
+def page_age(text: str | None) -> tuple[float, float] | None:
+    """Alter laut Inseratsseite („vor wenigen Sek.“, „vor 3 Min.“) als Spanne in Sekunden."""
+    t = (text or "").lower()
+    if "sek" in t or "sec" in t:
+        return 0.0, 59.0
+    m = re.match(r"\D*(\d+)\s*min", t)
+    if m:
+        k = int(m.group(1))
+        return 60.0 * k, 60.0 * k + 59.0
+    return None
+
+
 class IdClock:
-    """Schätzt den Zeitpunkt des Hochladens aus der Inserats-ID."""
+    """Schätzt den Zeitpunkt des Hochladens aus der Inserats-ID.
+
+    Die ID vergibt Vinted schon, wenn jemand mit dem Hochladen beginnt; veröffentlicht wird das Inserat
+    erst danach (Fotos, Titel, Preis). Diesen Vorlauf lernt die Uhr aus geprüften Inseratsseiten
+    („vor 2 Min.“) und zieht ihn ab – das Alter gilt dann ab dem Veröffentlichen."""
 
     def __init__(self, rate: float = 170.0):
         self.rate = max(20.0, float(rate or 170.0))
         self.id0: int | None = None      # Bezugspunkt: weitester Stand (ID minus Tempo × Zeit)
         self.t0 = 0.0
         self._samples: list[tuple[float, int]] = []
+        self.offset = 0.0                # Vorlauf zwischen ID-Vergabe und Veröffentlichung (gelernt)
+        self._cal: deque = deque(maxlen=80)
+
+    def calibrate(self, item_id: int, page_text: str | None, now: float | None = None) -> None:
+        """Abgleich mit der Altersangabe der Inseratsseite (minutengenau)."""
+        span = page_age(page_text)
+        raw = self.raw_age(item_id, now)
+        if span is None or raw is None or raw > 1800:
+            return
+        lo, hi = span
+        self._cal.append(raw - (lo + hi) / 2)
+        if len(self._cal) >= 5:
+            self.offset = max(0.0, min(240.0, statistics.median(self._cal)))
 
     def see(self, max_id: int, t: float) -> None:
         """Neueste ID einer Antwort. Der Bezugspunkt ist die am weitesten fortgeschrittene Beobachtung."""
@@ -247,8 +278,13 @@ class IdClock:
             return None
         return self.t0 + (item_id - self.id0) / self.rate
 
-    def age(self, item_id: int, now: float | None = None) -> float | None:
+    def raw_age(self, item_id: int, now: float | None = None) -> float | None:
         c = self.created(item_id)
         if c is None:
             return None
         return max(0.0, (now or time.time()) - c)
+
+    def age(self, item_id: int, now: float | None = None) -> float | None:
+        """Alter seit dem Veröffentlichen (geschätzt)."""
+        a = self.raw_age(item_id, now)
+        return None if a is None else max(0.0, a - self.offset)

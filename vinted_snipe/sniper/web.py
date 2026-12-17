@@ -409,4 +409,8 @@ def serve(host: str = "127.0.0.1", port: int = 8100, db_path=None, paket_file: s
         print("\nBeendet.")
     finally:
         app.engine.stop()
+        try:
+            app.engine._save_clocks(time.time())        # gelernter Takt gilt nach dem Neustart weiter
+        except Exception:
+            pass
     return 0
