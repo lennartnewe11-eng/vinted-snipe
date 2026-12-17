@@ -116,7 +116,8 @@ def simulate(period=122.3, phase=37.0, p_change=0.95, p_stale=0.05, hours=4, see
 class ClockTest(unittest.TestCase):
     def test_locks_onto_refresh_and_polls_little(self):
         c, per, med, p90 = simulate()
-        self.assertTrue(c.locked)
+        self.assertGreater(c.changes, 100)
+        self.assertLess(c.width, 15)            # Fenster eng (kurz nach einer Kontrolle kurz breiter)
         self.assertLess(per, 2.0)              # kaum mehr als eine Abfrage pro Erneuerung
         self.assertLess(med, 6.0)              # neue Inserate meist wenige Sekunden nach der Erneuerung
         self.assertLess(p90, 20.0)
@@ -134,6 +135,18 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(c.observe(60.0, "b"), "neu")
         self.assertEqual(c.observe(70.0, "a"), "alt")           # ein anderer Server mit älterer Fassung
         self.assertEqual(c.stale, 1)
+        self.assertGreaterEqual(c.next_poll(70.0), 73.0)         # nicht sofort wieder abfragen
+
+    def test_sticky_stale_server_does_not_loop(self):
+        c = PhaseClock()
+        t, polls = 0.0, 0
+        # Fassung "a" bis 100 s, dann "b"; ab 150 s antwortet ein zurückliegender Server 5 Minuten lang mit "a"
+        while t < 600:
+            t = max(t + 0.05, c.next_poll(t))
+            fp = "a" if t < 100 or 150 <= t < 450 else "b"
+            c.observe(t, fp)
+            polls += 1
+        self.assertLess(polls, 60)
 
     def test_id_clock_estimates_upload_time(self):
         ic = IdClock(rate=200)
@@ -310,6 +323,22 @@ class EngineTest(unittest.TestCase):
         self.clock.t += 5
         self.assertEqual(self.eng.handle(w, new, self.clock()), [])
         self.assertEqual(len(self.notes.sent), 1)
+
+    def test_old_bumped_listing_is_shown_but_not_alerted(self):
+        w = self.watch()
+        rate = self.eng.idclock.rate
+        self.eng.handle(w, [item(10_000_000, price=31.0)], self.clock())
+        self.clock.t += 125
+        old_id = int(10_000_000 + rate * 125 - rate * 5 * 3600)     # laut ID vor 5 Stunden erstellt
+        hits = self.eng.handle(w, [item(old_id, price=32.0), item(10_000_000, price=31.0)], self.clock())
+        self.assertEqual([h["id"] for h in hits], [old_id])
+        self.assertIn("älteres Inserat (hochgeschoben)", hits[0]["est"]["flags"])
+        self.assertEqual(self.notes.sent, [])
+        self.eng.apply_settings({"alert_old": True})
+        w = self.watch()
+        self.clock.t += 125
+        self.eng.handle(w, [item(old_id - 5, price=32.0)], self.clock())
+        self.assertEqual([h["id"] for h in self.notes.sent], [old_id - 5])
 
     def test_seen_in_other_search_is_not_alerted_twice(self):
         self.store.save_watch("Dunk", {"text": "dunk", "brands": ["Nike"], "fams": ["sneaker"]})
@@ -571,6 +600,10 @@ class PaketServerTest(ServerBase):
         self.assertEqual(decode(body)["format"], self.pkg["format"])
         code, _, _ = self.req("/api/v4/paket", cookie=c, headers={"If-None-Match": h["ETag"]})
         self.assertEqual(code, 304)
+        code, h, body = self.req("/api/v4/paket?datei=1", cookie=c)             # zum Speichern als Datei
+        self.assertEqual(code, 200)
+        self.assertIn("attachment", h["Content-Disposition"])
+        self.assertEqual(body[:2], b"\x1f\x8b")
 
     def test_client_login_download_etag_and_relogin(self):
         self.app.paket.rebuild()

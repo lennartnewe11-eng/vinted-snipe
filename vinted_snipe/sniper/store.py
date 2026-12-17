@@ -26,7 +26,7 @@ DEFAULTS: dict = {
     "hide_kids": True,
     "hide_accessory": True,
     "hide_fake": False,
-    "hide_business": False,
+    "hide_business": False, "alert_old": False,
     "auto": True,               # Nischen aus dem Datenpaket suchen
     "niche_count": 20,
     "niche_roots": [],          # Bereiche (leer = alle)

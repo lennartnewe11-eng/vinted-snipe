@@ -196,6 +196,16 @@ class Handler(BaseHTTPRequestHandler):
                              "Das Datenpaket wird gerade erstellt – bitte in einer Minute erneut versuchen.",
                              "retry": 60})
             return
+        if "datei=1" in (urllib.parse.urlparse(self.path).query or ""):
+            # zum Speichern als Datei (Browser): gepackt lassen, nicht als Übertragung entpacken
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Disposition", f'attachment; filename="vinted-paket-{time.strftime("%Y-%m-%d")}.json.gz"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if (self.headers.get("If-None-Match") or "").strip('" ') == etag:
             self.send_response(304)
             self.send_header("ETag", f'"{etag}"')

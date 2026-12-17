@@ -7,6 +7,10 @@ Verkaufsdauer je Marke und Kategorie. Mit jedem erkannten Verkauf werden die Sch
 Daraus berechnet die **Börse** Tageskurse für Produkte und Marken und Indizes für Kategorien. Auf
 dem Mac und unter Windows läuft der Scanner auf Wunsch **dauerhaft im Hintergrund**, auch zugeklappt.
 
+**Sniper für Kunden:** Aus den Marktdaten entsteht ein Datenpaket mit Preiswissen. Der Sniper läuft
+beim Kunden, fragt dessen Suchen im Takt von Vinted ab und meldet Inserate mit Gewinn sofort aufs
+Handy (Abschnitt „Sniper“).
+
 ## Start
 
 Benötigt nur Python 3.10 oder neuer, keine weiteren Pakete.
@@ -19,6 +23,88 @@ Unter Windows heißt der Befehl `py -m vinted_snipe` (Anleitung unten: „Window
 
 Der Browser öffnet sich auf `http://localhost:8000/` mit dem Markt-Scanner. Die Daten liegen in
 `~/.vinted-snipe/` (`market.db` für den Markt, `data.db` für das alte Radar).
+
+## Sniper (für Kunden)
+
+Der Sniper meldet neue Vinted-Inserate, an denen man nach Weiterverkauf **sicher etwas verdient** –
+in Sekunden aufs Handy, mit Höchstpreis, Angebot und Wiederverkaufspreis. Er läuft auf dem Rechner
+des Kunden: Die Abfragen bei Vinted laufen über dessen Internetverbindung (ohne Vinted-Login), die
+Treffer, Käufe und Einstellungen bleiben **nur auf diesem Rechner**. Vom Server kommt nur das
+**Datenpaket** mit dem Preiswissen aus dem Markt-Scanner.
+
+### Start
+
+```bash
+python3 -m vinted_snipe sniper
+```
+
+Unter Windows `py -m vinted_snipe sniper`. Die Oberfläche öffnet sich unter
+`http://127.0.0.1:8100/` und ist nur auf diesem Rechner erreichbar. Daten: `~/.vinted-snipe/sniper.db`.
+
+**Datenpaket laden** (Tab „Einstellungen“):
+- vom Server: Adresse des Servers, Name und Passwort des Kunden-Kontos eintragen, „Anmelden und
+  laden“. Danach holt der Sniper alle 3 Stunden die neue Fassung (nur wenn sie sich geändert hat).
+- aus einer Datei: Der Betreiber erstellt sie mit `python3 -m vinted_snipe paket --out paket.json.gz`.
+- oder beim Start: `python3 -m vinted_snipe sniper --paket paket.json.gz`.
+
+Der Server (Markt-Scanner) liefert das Paket unter `/api/v4/paket` nur an angemeldete Konten
+(Admin legt Kunden-Konten an, siehe „Zentraler Server“). Es wird alle 3 Stunden neu gebaut.
+
+### Was er besser macht als andere Snipe-Bots
+
+| Typische Schwäche anderer Bots | Sniper |
+|---|---|
+| Melden alles unter einem Preis, den der Nutzer schätzt | Rechnet mit **Verkaufspreisen** aus dem Markt: Wiederverkaufswert, Gewinn nach Käuferschutz, Versand, Verpackung und üblichem Preisnachlass |
+| Kein Gedanke an Angebote | Meldet auch Inserate, die erst **mit Angebot** Gewinn bringen, mit dem höchsten sinnvollen Angebot |
+| Nutzer muss Suchen selbst finden | **Nischen aus den Daten:** wo zuletzt die meisten Inserate mit Gewinn auftauchten; je Kunde leicht gestreut, damit nicht alle Kunden um dieselben Inserate kämpfen |
+| Marke nur über Vinteds Markenfeld | erkennt die Marke auch **im Titel** (Inserate ohne Markenangabe übersehen andere) |
+| Gemeinsamer Discord-Feed: alle sehen denselben Deal | eigener Rechner, eigene Treffer |
+| Viele Fehlalarme | Sicherheit je Schätzung; Warnungen bei Kinderartikeln, Zubehör, Fälschungs- und Betrugsrisiko; auf Wunsch Prüfung der Inseratsseite **vor** dem Alarm |
+| Kein Überblick, ob es sich lohnt | **Gekauft**-Liste mit Einsatz, Wiederverkaufspreis, realisiertem Gewinn und Tagen bis zum Verkauf |
+
+### Wie er sucht
+
+- **Im Takt von Vinted:** Vinteds öffentliche Suchseite zeigt neue Inserate nur etwa **alle
+  2 Minuten** (Zwischenspeicher je Suchadresse). Der Sniper lernt für jede Suche, wann sie erneuert
+  wird, und fragt wenige Sekunden danach ab – meist eine Abfrage pro Erneuerung. Öfter abzufragen
+  bringt nichts Neues. Gemessen: nach 3–4 Runden (6–8 Minuten) ist der Takt auf wenige Sekunden genau.
+- **Ausgangslage:** Was beim Start schon in einer Suche steht, wird bewertet und angezeigt („vom
+  Start“), aber nicht gemeldet.
+- **Ältere, hochgeschobene Inserate** (laut ID älter als 1 Stunde) erscheinen in der Liste, lösen
+  aber keinen Alarm aus – sie sind nicht neu im Rennen. Abschaltbar.
+- **Tempo:** Standard 25 Abrufe pro Minute (einstellbar 15–50). Reicht es nicht für alle Suchen,
+  kommen die weniger ergiebigen nur jede 2., 4. oder 8. Runde dran. Bremst Vinted (HTTP 403/429),
+  pausiert der Sniper 1–10 Minuten und fährt eine Stunde lang mit 70 % weiter.
+- **Läuft auch der Markt-Scanner auf demselben Rechner**, teilen sich beide Vinteds Tempo; der
+  Sniper warnt beim Start.
+
+### Alarme
+
+- **Telegram:** Bot bei @BotFather anlegen, Token eintragen, dem Bot „/start“ schreiben,
+  „Chat-ID finden“, speichern, „Test“. Alarm mit Foto und Knopf „Auf Vinted öffnen“.
+- **Discord:** Webhook-URL eines Kanals eintragen.
+- **ntfy:** App installieren, ein schwer zu erratendes Thema abonnieren und eintragen.
+- **Browser:** Benachrichtigung und Ton, solange die Seite offen ist.
+
+Jeder Alarm nennt Preis, Kosten mit Käuferschutz und Versand, Wiederverkaufswert, Sicherheit,
+„Kaufen bis X €“ bzw. „Angebot X € machen“, den empfohlenen Preis zum Wiedereinstellen und Warnungen.
+
+### Kein automatisches Kaufen
+
+Der Sniper kauft nicht selbst und schickt keine Angebote. Dafür bräuchte er Vinteds interne
+Schnittstelle mit dem Login des Kunden – das verbieten Vinteds AGB, und das Konto des Kunden könnte
+gesperrt werden. Stattdessen: schnellster Alarm, Direktlink, fertiger Höchstpreis und Angebot.
+
+### Grenzen
+
+- **Tempo der öffentlichen Seite:** Neue Inserate erscheinen dort erst nach der nächsten
+  Erneuerung (bis zu 2 Minuten). Bots, die Vinteds interne Schnittstelle nutzen, können schneller
+  sein – mit dem Risiko einer Sperre. Der Vorteil des Snipers liegt in der Bewertung, nicht in
+  Millisekunden.
+- **Die Bewertung ist nur so gut wie das Datenpaket.** Mit wenigen Tagen Marktdaten sind manche
+  Werte grob (z. B. wenn Kindergrößen oder Zubehör in einen Wert mischen). Je länger der
+  Markt-Scanner läuft, desto genauer.
+- **Vor dem Kauf selbst prüfen:** Fotos, Größe, Zustand, Echtheit.
 
 ## Dauerbetrieb auf dem Mac (auch zugeklappt)
 
@@ -768,6 +854,8 @@ python3 -m vinted_snipe search nike dunk low --pages 3 --size 42,42.5 --max-pric
 ```
 
 Alle Optionen: `python3 -m vinted_snipe search --help`.
+Datenpaket für den Sniper als Datei: `python3 -m vinted_snipe paket --out paket.json.gz`.
+Sniper starten: `python3 -m vinted_snipe sniper` (Optionen: `--paket`, `--server`, `--port`, `--db`).
 Im Heimnetz erreichbar (nur mit Admin-Konto, siehe „Zentraler Server“): `python3 -m vinted_snipe web --netz`.
 Weboberfläche mit eigener Datenbank oder anderem Port:
 `python3 -m vinted_snipe web --port 8080 --db ./meine.db`.

@@ -228,6 +228,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
     <div class="tiles" id="stTiles"></div>
     <div class="panel">
       <h2>Wie alt Inserate beim Fund waren <span class="small">geschätzt aus der Inserats-ID, letzte 24 Std.</span></h2>
+      <p class="small">Die ID vergibt Vinted schon, wenn jemand mit dem Hochladen beginnt. Veröffentlicht wird das Inserat meist 1–2 Minuten später – ab dann zählt das Rennen. Das echte Alter beim Fund ist also kürzer als hier gezeigt.</p>
       <div class="hist" id="latHist"></div>
       <p class="small">Vinted zeigt neue Inserate in der öffentlichen Suche nur alle ~2 Minuten. Der Sniper fragt jede Suche kurz nach dieser Erneuerung ab – schneller geht es über die öffentliche Seite nicht.</p>
     </div>
@@ -288,6 +289,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
           <label class="check"><input type="checkbox" id="sAcc"> Zubehör ausblenden</label>
           <label class="check"><input type="checkbox" id="sFake"> Bei Fälschungs- oder Betrugsrisiko ausblenden</label>
           <label class="check"><input type="checkbox" id="sBiz"> Gewerbliche Verkäufer ausblenden</label>
+          <label class="check"><input type="checkbox" id="sOld"> Auch ältere, hochgeschobene Inserate melden</label>
         </div>
       </div>
     </div>
@@ -414,6 +416,7 @@ async function loadHits() {
     lastFound = Math.max(lastFound, h.found);
   }
   firstLoad = false;
+  added = added.filter((h) => !((h.est || {}).flags || []).includes("älteres Inserat (hochgeschoben)") || (settings && settings.alert_old));
   if (added.length) {
     added.forEach((h) => freshIds.add(h.id));
     if (view !== "treffer" || document.hidden) { unseen += added.length; updateCount(); }
@@ -689,7 +692,7 @@ async function loadSettings() {
   $("sDomain").innerHTML = d.domains.map((x) => `<option ${x === s.domain ? "selected" : ""}>${x}</option>`).join("");
   $("sMin").value = s.min_profit; $("sConf").value = Math.round(s.min_conf * 100); $("sBudget").value = s.budget; $("sShip").value = s.ship_in;
   $("sCheck").value = s.pruefen; $("sOffers").checked = s.offers; $("sOfferMax").value = Math.round(s.offer_max * 100);
-  $("sKids").checked = s.hide_kids; $("sAcc").checked = s.hide_accessory; $("sFake").checked = s.hide_fake; $("sBiz").checked = s.hide_business;
+  $("sKids").checked = s.hide_kids; $("sAcc").checked = s.hide_accessory; $("sFake").checked = s.hide_fake; $("sBiz").checked = s.hide_business; $("sOld").checked = !!s.alert_old;
   $("sRate").value = String(s.rate); if (!$("sRate").value) { $("sRate").insertAdjacentHTML("beforeend", `<option value="${s.rate}">${s.rate}</option>`); $("sRate").value = String(s.rate); }
   const a = s.alerts;
   $("aTgOn").checked = a.telegram.on; $("aTgChat").value = a.telegram.chat || ""; $("aTgToken").value = ""; $("aTgToken").placeholder = a.telegram.has_token ? "gespeichert – leer lassen zum Behalten" : "";
@@ -710,7 +713,7 @@ function collect() {
   const dc = {on: $("aDcOn").checked}; if ($("aDcUrl").value.trim()) dc.url = $("aDcUrl").value.trim();
   return {min_profit: +$("sMin").value || 0, min_conf: (+$("sConf").value || 0) / 100, budget: +$("sBudget").value || 0, ship_in: +$("sShip").value || 0,
     pruefen: $("sCheck").value, offers: $("sOffers").checked, offer_max: (+$("sOfferMax").value || 20) / 100,
-    hide_kids: $("sKids").checked, hide_accessory: $("sAcc").checked, hide_fake: $("sFake").checked, hide_business: $("sBiz").checked,
+    hide_kids: $("sKids").checked, hide_accessory: $("sAcc").checked, hide_fake: $("sFake").checked, hide_business: $("sBiz").checked, alert_old: $("sOld").checked,
     rate: +$("sRate").value, domain: $("sDomain").value,
     alerts: {telegram: tg, discord: dc, ntfy: {on: $("aNtOn").checked, server: $("aNtServer").value.trim() || "https://ntfy.sh", topic: $("aNtTopic").value.trim()}}};
 }

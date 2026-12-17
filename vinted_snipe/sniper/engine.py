@@ -36,6 +36,7 @@ WORKERS = 3
 SEEN_PER_WATCH = 2500
 GLOBAL_SEEN = 50_000
 OLD_AGE = 3600           # älter (laut ID): hochgeschobenes oder lange vorhandenes Inserat
+OLD_FLAG = "älteres Inserat (hochgeschoben)"
 MAX_WATCHES = 60
 
 
@@ -544,8 +545,9 @@ class SniperEngine:
                                  "size": it.size, "fee": it.fee}, fam_hint=w.fam_hint, costs=self.costs(mp))
         if est is None or not self.passes(est, it.price, mp):
             return None
-        if age is not None and age >= OLD_AGE and not baseline:
-            est.flags.append("älteres Inserat (hochgeschoben)")
+        old = age is not None and age >= OLD_AGE and not baseline
+        if old:
+            est.flags.append(OLD_FLAG)
         hit = {"id": it.id, "found": t, "watch": w.key, "watch_name": w.name, "title": it.title, "brand": it.brand,
                "price": it.price, "fee": est.fee, "size": it.size, "cond": it.cond, "url": it.url, "photo": it.photo,
                "business": int(it.business), "fav": it.fav, "age": age, "latency": age,
@@ -556,8 +558,8 @@ class SniperEngine:
             return None
         w.hits += 1
         self.store.count(t, hits=1, profit=float(hit["profit"] or 0))
-        if baseline:
-            return hit
+        if baseline or (old and not self.cfg.get("alert_old")):
+            return hit                           # anzeigen, aber nicht melden (nicht neu im Rennen)
         mode = self.cfg.get("pruefen") or "nach"
         if mode == "vor":
             self.verify_q.appendleft((it.id, True))

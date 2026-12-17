@@ -51,6 +51,8 @@ class PhaseClock:
         self.cycles = 0                  # abgeschlossene Runden (gesehen oder aufgegeben)
         self.stale = 0                   # ältere Fassung bekommen
         self.polls = 0
+        self.hold_until = 0.0            # nach einer veralteten Antwort kurz warten (nicht sofort wieder)
+        self._stale_run = 0
 
     # ---------- Zustand ----------
     @property
@@ -82,6 +84,8 @@ class PhaseClock:
         """Zeitpunkt der nächsten sinnvollen Abfrage."""
         if self.last_poll is None:
             return now
+        if now < self.hold_until:
+            return self.hold_until
         if self.base is None:
             return self.last_poll + self.LEARN
         lo, hi = self._ensure_target(now)
@@ -105,9 +109,23 @@ class PhaseClock:
         self.polls += 1
         latest = next(reversed(self._fps)) if self._fps else None
         if fp in self._fps and fp != latest:
+            # ein anderer Server liefert noch eine ältere Fassung: kurz warten, nach zwei Versuchen
+            # mit der nächsten Runde weitermachen (sonst fragt man denselben Rückstand immer wieder ab)
             self.stale += 1
+            self._stale_run += 1
             self.last_poll = t
+            self.hold_until = t + self.RETRIES[min(self._stale_run, len(self.RETRIES)) - 1]
+            if self._stale_run > len(self.RETRIES) and self.base is not None and self.target is not None:
+                lo, hi = self.target
+                if t > hi:
+                    self.target = (lo + self.period, hi + self.period)
+                    self.misses = 0
+                    self._checked = False
+                    self.cycles += 1
+                    self._stale_run = 0
             return "alt"
+        self._stale_run = 0
+        self.hold_until = 0.0
         new = fp not in self._fps
         if new:
             self._fps[fp] = t
