@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 
 from .analysis import REFERENCES, AnalysisOptions, DisplayFilter, analyze
 from .scraper import CONDITIONS, DOMAINS, SearchQuery, VintedClient, VintedError, query_from_vinted_url
@@ -109,6 +110,18 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--kurse", type=int, help="Kunden: höchstens so viele Kurse auf Abruf (Standard 3)")
     n.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
 
+    pk = sub.add_parser("paket", help="Datenpaket für den Sniper als Datei erstellen (aus den Marktdaten)")
+    pk.add_argument("--out", default="vinted-paket.json.gz", help="Zieldatei (Standard: vinted-paket.json.gz)")
+    pk.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
+
+    sn = sub.add_parser("sniper", help="Sniper starten: meldet neue Inserate mit Gewinn in Sekunden")
+    sn.add_argument("--port", type=int, default=8100)
+    sn.add_argument("--host", default="127.0.0.1")
+    sn.add_argument("--paket", help="Datenpaket aus einer Datei laden (statt vom Server)")
+    sn.add_argument("--server", help="Adresse des Servers mit dem Datenpaket, z. B. https://deine-domain.de")
+    sn.add_argument("--db", help="Pfad zur Sniper-Datenbank (Standard: ~/.vinted-snipe/sniper.db)")
+    sn.add_argument("--no-browser", action="store_true", help="Oberfläche nicht automatisch öffnen")
+
     s = sub.add_parser("search", help="Suche in der Kommandozeile")
     s.add_argument("query", nargs="*", help="Suchbegriff, z. B. nike dunk")
     s.add_argument("--url", help="Vinted-Such-URL mit allen Filtern übernehmen")
@@ -203,6 +216,24 @@ def cmd_nutzer(a: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_paket(a) -> int:
+    """Datenpaket aus den Marktdaten bauen und als Datei speichern (z. B. zum Weitergeben)."""
+    from .paket import encode
+    from .server import App
+    kw = {"db_path": a.db} if a.db else {}
+    t0 = time.time()
+    print("Erstelle das Datenpaket aus den Marktdaten …")
+    app = App(start_feed=False, **kw)
+    pkg = app.build_paket()
+    body, etag = encode(pkg)
+    with open(a.out, "wb") as f:
+        f.write(body)
+    st = pkg["stats"]
+    print(f"✓ {a.out}: {len(body) // 1024} KB · {st['tickers']} Werte · {st['comps']} Vergleichsartikel · "
+          f"{st['niches']} Nischen · {round(time.time() - t0)} s")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _console_safe()
     args = build_parser().parse_args(argv)
@@ -216,6 +247,12 @@ def main(argv: list[str] | None = None) -> int:
         return dienst.main(args)
     if args.cmd == "nutzer":
         return cmd_nutzer(args)
+    if args.cmd == "paket":
+        return cmd_paket(args)
+    if args.cmd == "sniper":
+        from .sniper.web import serve as sniper_serve
+        return sniper_serve(host=args.host, port=args.port, db_path=args.db, paket_file=args.paket,
+                            server=args.server, open_browser=not args.no_browser)
     if args.cmd == "search":
         try:
             return cmd_search(args)

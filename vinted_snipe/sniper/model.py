@@ -57,6 +57,7 @@ class Estimate:
     list_price: float             # Empfehlung: zu diesem Preis wieder einstellen
     comps: int = 0                # verkaufte Vergleichsartikel
     flags: list[str] = field(default_factory=list)
+    offer_profit: float | None = None   # Gewinn, wenn das Angebot angenommen wird
 
     def as_dict(self) -> dict:
         return {k: (round(v, 2) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
@@ -335,11 +336,15 @@ class Valuator:
             action, offer = "angebot", float(math.floor(mb))
         else:
             action, offer = "zu teuer", None
+        offer_profit = None
+        if offer:
+            offer_profit = value - costs.packaging - (offer + buyer_fee(offer) + costs.ship_in)
         return Estimate(value=value, profit=profit, roi=profit / buy_total if buy_total else 0.0,
                         buy_total=buy_total, fee=fee, conf=conf, level=level, ticker=t.get("id") or "",
                         name=t.get("name") or bname, family=(self.families.get(fam) or {}).get("label") or fam,
                         brand=bname, demand=demand, sell_days=sell_days, score=score, max_buy=mb, offer=offer,
-                        action=action, list_price=list_price_for(value, self.offer), comps=n_comps, flags=flags)
+                        action=action, list_price=list_price_for(value, self.offer), comps=n_comps, flags=flags,
+                        offer_profit=offer_profit)
 
     # ---------- Preis-Check (Suche nach Modell) ----------
     def lookup(self, text: str, limit: int = 12) -> list[dict]:

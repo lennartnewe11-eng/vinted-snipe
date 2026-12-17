@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vinted Sniper</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f5f6f7; --surface-1: #ffffff; --surface-2: #f0f2f4; --border: #e0e3e7;
+  --text-primary: #191919; --text-secondary: #666666;
+  --accent: #257de0; --muted: #b9c3cf; --series-1: #257de0;
+  --good: #0aac23; --good-ink: #067a18; --good-bg: #e7f7ea;
+  --offer-ink: #1d5fae; --offer-bg: #e6f0fc;
+  --warning-ink: #8a5a00; --warning-bg: #fff5dc;
+  --bad-ink: #a32526; --bad-bg: #fdeaea;
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111111; --surface-1: #191919; --surface-2: #232323; --border: #2f2f2f;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --muted: #4a5360; --series-1: #338ced;
+    --good-ink: #4fd364; --good-bg: #133018; --offer-ink: #8cbcf5; --offer-bg: #14263d;
+    --warning-ink: #fbb315; --warning-bg: #3a2c0b; --bad-ink: #f08a8b; --bad-bg: #3a1414;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: inherit; }
+header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--border); }
+.hwrap { max-width: 1440px; margin: 0 auto; padding: 10px 24px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; white-space: nowrap; }
+nav { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+nav a { white-space: nowrap; text-decoration: none; color: var(--text-secondary); padding: 6px 11px; border-radius: 8px; cursor: pointer; }
+nav a.on { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
+nav a .cnt { font-size: 11px; background: var(--good); color: #fff; border-radius: 9px; padding: 0 6px; margin-left: 4px; }
+.live { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); flex-wrap: wrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.dot.on { background: var(--good); }
+.dot.warn { background: #fbb315; }
+.dot.err { background: #dc3c3d; }
+button { font: inherit; cursor: pointer; }
+.btn { font-weight: 600; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
+.btn.small { padding: 4px 10px; font-size: 12px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.ghost { background: none; }
+.btn:disabled { opacity: .55; cursor: default; }
+main { max-width: 1440px; margin: 0 auto; padding: 14px 24px 60px; }
+.view { display: none; }
+.view.on { display: block; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
+.seg { display: inline-flex; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 6px 11px; color: var(--text-secondary); }
+.seg button.on { background: var(--accent); color: #fff; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none; }
+label.f { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+select, input[type=number], input[type=text], input[type=password], input[type=url], input:not([type]) {
+  font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; max-width: 100%; }
+input[type=number] { width: 86px; }
+.small { font-size: 12px; color: var(--text-secondary); }
+.note { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 12px; font-size: 13px; color: var(--text-secondary); }
+.note b { color: var(--text-primary); }
+.note.warn { background: var(--warning-bg); color: var(--warning-ink); border-color: transparent; }
+.note.err { background: var(--bad-bg); color: var(--bad-ink); border-color: transparent; }
+.empty { text-align: center; color: var(--text-secondary); padding: 50px 10px; }
+
+/* Treffer */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; position: relative; }
+.card.fresh { box-shadow: 0 0 0 2px var(--good); animation: pop .5s ease-out; }
+.card.fresh.offer { box-shadow: 0 0 0 2px var(--accent); }
+.card.dim { opacity: .55; }
+@keyframes pop { from { transform: scale(.97); opacity: .3; } }
+.pic { display: block; aspect-ratio: 1 / 1; background: var(--surface-2); position: relative; overflow: hidden; }
+.pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.badge { position: absolute; left: 8px; top: 8px; font-weight: 700; font-size: 15px; padding: 3px 9px; border-radius: 8px; background: var(--good-bg); color: var(--good-ink); }
+.badge.offer { background: var(--offer-bg); color: var(--offer-ink); }
+.agebadge { position: absolute; right: 8px; top: 8px; font-size: 11px; padding: 2px 7px; border-radius: 7px; background: rgba(0,0,0,.6); color: #fff; }
+.cb { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.ttl { font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sub { font-size: 12px; color: var(--text-secondary); }
+.money { font-size: 13px; }
+.money b { font-size: 15px; }
+.todo { font-weight: 600; font-size: 13px; color: var(--good-ink); }
+.todo.offer { color: var(--offer-ink); }
+.conf { height: 5px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-top: 2px; }
+.conf i { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.chip { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: var(--warning-bg); color: var(--warning-ink); }
+.chip.ok { background: var(--good-bg); color: var(--good-ink); }
+.chip.bad { background: var(--bad-bg); color: var(--bad-ink); }
+.chip.plain { background: var(--surface-2); color: var(--text-secondary); }
+.acts { display: flex; gap: 6px; margin-top: auto; padding-top: 8px; }
+.acts .btn { flex: 1; padding: 6px 8px; font-size: 13px; text-align: center; text-decoration: none; }
+.acts .x { flex: 0 0 auto; }
+
+/* Tabellen und Formulare */
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; }
+.panel h2 { font-size: 15px; margin: 0 0 10px; }
+.panel h2 .small { font-weight: 400; margin-left: 6px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-weight: 600; color: var(--text-secondary); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tablewrap { overflow-x: auto; }
+.form { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 14px; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.form .wide { grid-column: 1 / -1; }
+.form label.check, .form .row label { flex-direction: row; align-items: center; font-size: 13px; color: var(--text-primary); }
+.form .lab { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+.form .row label.f { color: var(--text-secondary); }
+.form .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.tag { font-size: 12px; padding: 2px 4px 2px 9px; border-radius: 7px; background: var(--surface-2); display: inline-flex; gap: 4px; align-items: center; }
+.tag button { border: 0; background: none; color: var(--text-secondary); padding: 0 4px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; }
+.tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile .l { font-size: 12px; color: var(--text-secondary); }
+.hist { display: flex; flex-direction: column; gap: 4px; }
+.hist .r { display: grid; grid-template-columns: 110px 1fr 60px; gap: 8px; align-items: center; font-size: 12px; }
+.hist .b { height: 14px; background: var(--series-1); border-radius: 0 4px 4px 0; min-width: 1px; }
+.hist .n { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.ok-ink { color: var(--good-ink); }
+.bad-ink { color: var(--bad-ink); }
+.pill { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
+.pill.ok { background: var(--good-bg); color: var(--good-ink); }
+.pill.warn { background: var(--warning-bg); color: var(--warning-ink); }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text-primary); color: var(--bg); padding: 9px 16px; border-radius: 9px; font-size: 13px; z-index: 50; display: none; max-width: 90vw; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+@media (max-width: 640px) {
+  .hwrap { padding: 8px 12px; } main { padding: 10px 12px 50px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+  .live { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="hwrap">
+    <h1>Vinted Sniper</h1>
+    <nav id="nav">
+      <a data-v="treffer" class="on">Treffer<span class="cnt" id="newCnt" hidden></span></a>
+      <a data-v="suchen">Suchen</a>
+      <a data-v="gekauft">Gekauft</a>
+      <a data-v="statistik">Statistik</a>
+      <a data-v="check">Preis-Check</a>
+      <a data-v="einstellungen">Einstellungen</a>
+    </nav>
+    <div class="live">
+      <span id="stText"><span class="dot"></span>verbinde …</span>
+      <button class="btn small" id="soundBtn" title="Ton bei neuen Treffern">🔔 Ton an</button>
+      <button class="btn small" id="pauseBtn">Pause</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div id="globalNote"></div>
+
+  <!-- Treffer -->
+  <section class="view on" id="v-treffer">
+    <div class="bar">
+      <div class="seg" id="kindSeg">
+        <button data-k="alle" class="on">Alle</button><button data-k="kaufen">Sofort kaufen</button><button data-k="angebot">Mit Angebot</button>
+      </div>
+      <label class="f">Gewinn ab <input type="number" id="fMin" min="0" step="1" placeholder="–"> €</label>
+      <label class="f">Sortierung
+        <select id="fSort"><option value="found">Neueste zuerst</option><option value="profit">Höchster Gewinn</option><option value="score">Beste Chance</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="fBase"> Inserate vom Start zeigen</label>
+      <label class="check"><input type="checkbox" id="fSeen" checked> Gesehene zeigen</label>
+      <span class="small" id="hitInfo"></span>
+    </div>
+    <div class="grid" id="hits"></div>
+    <div class="empty" id="hitsEmpty" hidden></div>
+  </section>
+
+  <!-- Suchen -->
+  <section class="view" id="v-suchen">
+    <div class="note" id="capNote"></div>
+    <div class="panel">
+      <h2>Eigene Suche <span class="small">Marken, Begriffe und Kategorien – Treffer nur mit Gewinn laut Datenpaket</span></h2>
+      <div class="form" id="wForm">
+        <input type="hidden" id="wId">
+        <label>Name (optional)<input id="wName" placeholder="z. B. Stone Island Jacken"></label>
+        <label>Suchbegriff<input id="wText" placeholder="z. B. ghost piece"></label>
+        <label>Marken<input id="wBrand" list="brandList" placeholder="tippen und Enter"><span class="tags" id="wBrands"></span></label>
+        <label>Kategorien<input id="wFam" list="famList" placeholder="tippen und Enter"><span class="tags" id="wFams"></span></label>
+        <label>Preis von (€)<input type="number" id="wFrom" min="0"></label>
+        <label>Preis bis (€)<input type="number" id="wTo" min="0"></label>
+        <label>Größen (kommagetrennt)<input id="wSizes" placeholder="z. B. M, L, 42"></label>
+        <label>Wörter ausschließen<input id="wEx" placeholder="z. B. defekt, kinder"></label>
+        <label>Mindestgewinn (€, sonst wie eingestellt)<input type="number" id="wMin" min="0"></label>
+        <div class="wide"><span class="lab">Zustand (leer = alle)</span><div class="row" id="wConds"></div></div>
+        <div class="row"><button class="btn primary" id="wSave">Suche speichern</button><button class="btn ghost" id="wReset">Leeren</button></div>
+      </div>
+      <datalist id="brandList"></datalist><datalist id="famList"></datalist>
+      <div class="tablewrap" style="margin-top:12px"><table id="customTbl"></table></div>
+    </div>
+    <div class="panel">
+      <h2>Nischen aus dem Datenpaket <span class="small">wo zuletzt die meisten Inserate mit Gewinn auftauchten</span></h2>
+      <div class="bar">
+        <label class="check"><input type="checkbox" id="nAuto"> Nischen automatisch suchen</label>
+        <label class="f">Anzahl <input type="number" id="nCount" min="0" max="60"></label>
+        <span class="small">Bereiche:</span><span id="nRoots" class="row"></span>
+      </div>
+      <div class="tablewrap"><table id="nicheTbl"></table></div>
+    </div>
+    <div class="panel">
+      <h2>Laufende Suchen <span class="small">Takt: wann Vinted die Suche erneuert (etwa alle 2 Min.)</span></h2>
+      <div class="tablewrap"><table id="activeTbl"></table></div>
+    </div>
+  </section>
+
+  <!-- Gekauft -->
+  <section class="view" id="v-gekauft">
+    <div class="tiles" id="pfTiles"></div>
+    <div class="panel">
+      <h2>Gekaufte Artikel <span class="small">„Gekauft“ auf einem Treffer trägt ihn hier ein</span></h2>
+      <div class="tablewrap"><table id="pfTbl"></table></div>
+    </div>
+  </section>
+
+  <!-- Statistik -->
+  <section class="view" id="v-statistik">
+    <div class="tiles" id="stTiles"></div>
+    <div class="panel">
+      <h2>Wie alt Inserate beim Fund waren <span class="small">geschätzt aus der Inserats-ID, letzte 24 Std.</span></h2>
+      <div class="hist" id="latHist"></div>
+      <p class="small">Vinted zeigt neue Inserate in der öffentlichen Suche nur alle ~2 Minuten. Der Sniper fragt jede Suche kurz nach dieser Erneuerung ab – schneller geht es über die öffentliche Seite nicht.</p>
+    </div>
+    <div class="panel">
+      <h2>Stunden</h2>
+      <div class="tablewrap"><table id="hourTbl"></table></div>
+    </div>
+  </section>
+
+  <!-- Preis-Check -->
+  <section class="view" id="v-check">
+    <div class="panel">
+      <h2>Was ist ein Modell wert? <span class="small">Kurs = geschätzt bezahlter Preis in sehr gutem Zustand</span></h2>
+      <div class="bar"><input id="lkQ" placeholder="z. B. edwin 505, nike dunk low, playstation 5" style="min-width:280px"><button class="btn primary" id="lkGo">Suchen</button></div>
+      <div class="tablewrap"><table id="lkTbl"></table></div>
+    </div>
+    <div class="panel">
+      <h2>Inserat bewerten <span class="small">lohnt sich ein Kauf?</span></h2>
+      <div class="form">
+        <label class="wide">Titel des Inserats<input id="evTitle" placeholder="z. B. Nike Dunk Low Panda Gr. 42"></label>
+        <label>Marke<input id="evBrand" list="brandList"></label>
+        <label>Preis (€)<input type="number" id="evPrice" min="0" step="0.5"></label>
+        <label>Zustand<select id="evCond"><option value="">egal</option><option>Neu mit Etikett</option><option>Neu ohne Etikett</option><option>Sehr gut</option><option>Gut</option><option>Zufriedenstellend</option></select></label>
+        <div class="row"><button class="btn primary" id="evGo">Bewerten</button></div>
+      </div>
+      <div id="evOut" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <!-- Einstellungen -->
+  <section class="view" id="v-einstellungen">
+    <div class="panel">
+      <h2>Datenpaket <span class="small">Preiswissen aus den Marktdaten – die Grundlage jeder Bewertung</span></h2>
+      <div id="pkStatus" class="note"></div>
+      <div class="form">
+        <label>Server-Adresse<input id="pkServer" placeholder="https://…"></label>
+        <label>Name<input id="pkName" autocomplete="username"></label>
+        <label>Passwort<input id="pkPass" type="password" autocomplete="current-password"></label>
+        <div class="row"><button class="btn primary" id="pkLogin">Anmelden und laden</button><button class="btn" id="pkReload">Jetzt aktualisieren</button></div>
+        <label class="wide">… oder aus einer Datei laden<input type="file" id="pkFile" accept=".gz,.json,application/gzip,application/json"></label>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Gewinn und Filter</h2>
+      <div class="form">
+        <label>Mindestgewinn (€)<input type="number" id="sMin" min="0" step="1"></label>
+        <label>Mindest-Sicherheit (%)<input type="number" id="sConf" min="0" max="100" step="5"></label>
+        <label>Höchster Kaufpreis (€, 0 = egal)<input type="number" id="sBudget" min="0" step="5"></label>
+        <label>Versand, den du zahlst (€)<input type="number" id="sShip" min="0" step="0.5"></label>
+        <label>Inseratsseite prüfen
+          <select id="sCheck"><option value="nach">nach dem Alarm (schnellster Alarm)</option><option value="vor">vor dem Alarm (+1–2 s, weniger Fehlalarme)</option><option value="aus">nie (spart Abrufe)</option></select></label>
+        <div class="wide row">
+          <label class="check"><input type="checkbox" id="sOffers"> Auch Inserate melden, die erst mit einem Angebot Gewinn bringen</label>
+          <label class="f">Angebot höchstens <input type="number" id="sOfferMax" min="5" max="40" step="5"> % unter dem Preis</label>
+        </div>
+        <div class="wide row">
+          <label class="check"><input type="checkbox" id="sKids"> Kinderartikel ausblenden</label>
+          <label class="check"><input type="checkbox" id="sAcc"> Zubehör ausblenden</label>
+          <label class="check"><input type="checkbox" id="sFake"> Bei Fälschungs- oder Betrugsrisiko ausblenden</label>
+          <label class="check"><input type="checkbox" id="sBiz"> Gewerbliche Verkäufer ausblenden</label>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Tempo und Land</h2>
+      <div class="form">
+        <label>Abrufe pro Minute
+          <select id="sRate"><option value="15">15 – sparsam</option><option value="25">25 – normal</option><option value="35">35 – zügig</option><option value="50">50 – schnell (Bremsrisiko)</option></select></label>
+        <label>Vinted-Seite<select id="sDomain"></select></label>
+      </div>
+      <p class="small">Alle Abrufe laufen über deine Internetverbindung, ohne Vinted-Login. Bremst Vinted, pausiert der Sniper automatisch und fährt langsamer wieder an.</p>
+    </div>
+    <div class="panel">
+      <h2>Alarme aufs Handy</h2>
+      <div class="form">
+        <div class="wide row"><label class="check"><input type="checkbox" id="aTgOn"> <b>Telegram</b></label>
+          <span class="small">Bot bei @BotFather anlegen, Token hier eintragen, dem Bot „/start“ schreiben, dann „Chat-ID finden“.</span></div>
+        <label>Bot-Token<input id="aTgToken" type="password" autocomplete="off"></label>
+        <label>Chat-ID<input id="aTgChat"></label>
+        <div class="row"><button class="btn" id="aTgFind">Chat-ID finden</button><button class="btn" data-test="telegram">Test</button></div>
+        <div class="wide row"><label class="check"><input type="checkbox" id="aDcOn"> <b>Discord</b></label>
+          <span class="small">Servereinstellungen → Integrationen → Webhook erstellen → URL kopieren.</span></div>
+        <label class="wide">Webhook-URL<input id="aDcUrl" type="password" autocomplete="off"></label>
+        <div class="row"><button class="btn" data-test="discord">Test</button></div>
+        <div class="wide row"><label class="check"><input type="checkbox" id="aNtOn"> <b>ntfy</b></label>
+          <span class="small">App „ntfy“ installieren und ein schwer zu erratendes Thema abonnieren (jeder mit dem Namen kann mitlesen).</span></div>
+        <label>Server<input id="aNtServer" placeholder="https://ntfy.sh"></label>
+        <label>Thema<input id="aNtTopic" placeholder="z. B. sniper-7f3k9q"></label>
+        <div class="row"><button class="btn" data-test="ntfy">Test</button></div>
+        <div class="wide row"><button class="btn" id="aBrowser">Browser-Benachrichtigungen erlauben</button><span class="small" id="aBrowserState"></span></div>
+      </div>
+    </div>
+    <div class="bar"><button class="btn primary" id="sSave">Einstellungen speichern</button><span class="small" id="sSaved"></span></div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const eur = (x, d = 0) => x == null || isNaN(x) ? "–" : Number(x).toLocaleString("de-DE", {minimumFractionDigits: d, maximumFractionDigits: d}) + " €";
+const eur2 = (x) => x == null ? "–" : (Math.round(x * 100) % 100 === 0 ? eur(x) : eur(x, 2));
+const pct = (x) => x == null ? "–" : Math.round(x * 100) + " %";
+const safeUrl = (u) => /^https:\/\/[a-z0-9.-]*vinted\.[a-z.]+\//i.test(u || "") ? u : "#";
+const safeImg = (u) => /^https:\/\/[a-z0-9.-]+\.vinted\.net\//i.test(u || "") ? u : "";
+function dur(sec) {
+  if (sec == null) return "–";
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 90) return sec + " s";
+  if (sec < 5400) return Math.round(sec / 60) + " Min.";
+  if (sec < 172800) return (sec / 3600).toFixed(1).replace(".", ",") + " Std.";
+  return Math.round(sec / 86400) + " Tage";
+}
+function toast(msg, ms = 3200) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast._t); toast._t = setTimeout(() => t.style.display = "none", ms); }
+async function api(path, body, raw) {
+  const opt = body === undefined ? {} : {method: "POST", headers: raw ? {} : {"Content-Type": "application/json"}, body: raw ? body : JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  let d = {};
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(d.error || ("Fehler " + r.status));
+  return d;
+}
+
+// ---------- Navigation ----------
+let view = "treffer";
+document.querySelectorAll("#nav a").forEach((a) => a.onclick = () => show(a.dataset.v));
+function show(v) {
+  view = v;
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.v === v));
+  document.querySelectorAll(".view").forEach((s) => s.classList.toggle("on", s.id === "v-" + v));
+  if (v === "treffer") { unseen = 0; updateCount(); }
+  if (v === "suchen") loadWatches();
+  if (v === "gekauft") loadPortfolio();
+  if (v === "statistik") loadStats();
+  if (v === "einstellungen") loadSettings();
+}
+
+// ---------- Status ----------
+let status = null, settings = null;
+let sound = localStorage.getItem("sniperSound") !== "0";
+function soundLabel() { $("soundBtn").textContent = sound ? "🔔 Ton an" : "🔕 Ton aus"; }
+soundLabel();
+$("soundBtn").onclick = () => { sound = !sound; localStorage.setItem("sniperSound", sound ? "1" : "0"); soundLabel(); if (sound) beep(); };
+$("pauseBtn").onclick = async () => { status = await api("/api/s/pause", {paused: !(status && status.paused)}); renderStatus(); };
+async function loadStatus() {
+  try { status = await api("/api/s/status"); renderStatus(); }
+  catch (e) { $("stText").innerHTML = '<span class="dot err"></span>Sniper nicht erreichbar'; }
+}
+function renderStatus() {
+  const s = status; if (!s) return;
+  const cls = s.phase === "läuft" ? "on" : s.phase === "gebremst" || s.phase === "pausiert" ? "warn" : "err";
+  let txt = s.phase;
+  if (s.phase === "läuft") txt = `läuft · ${s.rate_now} Abrufe/Min · ${s.watches} Suchen, ${s.locked} im Takt`;
+  if (s.phase === "gebremst") txt = `Vinted bremst – weiter um ${new Date(s.backoff_until * 1000).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})}`;
+  $("stText").innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
+  $("pauseBtn").textContent = s.paused ? "Weiter" : "Pause";
+  const notes = [];
+  const p = s.package || {};
+  if (!p.generated) notes.push('<div class="note warn"><b>Noch kein Datenpaket.</b> Ohne Preisdaten kann der Sniper nichts bewerten. <a href="#" data-go="einstellungen">Unter Einstellungen</a> den Server eintragen oder eine Paket-Datei laden.</div>');
+  else if (p.expired) notes.push(`<div class="note warn"><b>Datenpaket veraltet</b> (Stand vor ${esc(dur(p.age_h * 3600))}). Preise ändern sich – bitte unter Einstellungen aktualisieren.</div>`);
+  if (s.error) notes.push(`<div class="note err">${esc(s.error)}</div>`);
+  if (p.error) notes.push(`<div class="note err">Datenpaket: ${esc(p.error)}</div>`);
+  $("globalNote").innerHTML = notes.join("");
+  $("globalNote").querySelectorAll("[data-go]").forEach((a) => a.onclick = (e) => { e.preventDefault(); show(a.dataset.go); });
+}
+
+// ---------- Treffer ----------
+let hits = new Map(), lastFound = 0, firstLoad = true, unseen = 0, kind = "alle";
+const freshIds = new Set();
+document.querySelectorAll("#kindSeg button").forEach((b) => b.onclick = () => {
+  kind = b.dataset.k; document.querySelectorAll("#kindSeg button").forEach((x) => x.classList.toggle("on", x === b)); renderHits();
+});
+["fMin", "fSort", "fBase", "fSeen"].forEach((id) => $(id).addEventListener("input", renderHits));
+function updateCount() { const c = $("newCnt"); c.hidden = !unseen; c.textContent = unseen; document.title = (unseen ? `(${unseen}) ` : "") + "Vinted Sniper"; }
+async function loadHits() {
+  let d;
+  try { d = await api("/api/s/hits?since=" + (lastFound ? lastFound - 600 : 0) + "&limit=" + (lastFound ? 200 : 400)); } catch (e) { return; }
+  let added = [];
+  for (const h of d.hits) {
+    const old = hits.get(h.id);
+    if (!old && !firstLoad && !h.baseline) added.push(h);
+    hits.set(h.id, h);
+    lastFound = Math.max(lastFound, h.found);
+  }
+  firstLoad = false;
+  if (added.length) {
+    added.forEach((h) => freshIds.add(h.id));
+    if (view !== "treffer" || document.hidden) { unseen += added.length; updateCount(); }
+    notify(added);
+  }
+  renderHits();
+}
+function notify(added) {
+  if (sound) beep();
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const best = added.slice().sort((a, b) => (b.profit || 0) - (a.profit || 0))[0];
+  const e = best.est || {};
+  const head = e.action === "angebot" ? `Angebot ${eur(e.offer)} → +${eur(e.offer_profit)}` : `+${eur(e.profit)} Gewinn`;
+  try {
+    const n = new Notification(`${head} · ${best.title}`, {body: `${eur2(best.price)} · Wiederverkauf ~${eur(e.value)} · ${pct(e.conf)} sicher`, icon: safeImg(best.photo) || undefined, tag: "sniper-" + best.id});
+    n.onclick = () => { window.open(safeUrl(best.url), "_blank", "noopener"); n.close(); };
+  } catch (err) {}
+}
+let actx = null;
+function beep() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = "sine"; o.frequency.value = 880; g.gain.value = 0.0001;
+    o.connect(g); g.connect(actx.destination); o.start();
+    const t = actx.currentTime;
+    g.gain.exponentialRampToValueAtTime(0.25, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    o.frequency.setValueAtTime(880, t); o.frequency.setValueAtTime(1320, t + 0.12);
+    o.stop(t + 0.4);
+  } catch (e) {}
+}
+function hitCard(h) {
+  const e = h.est || {};
+  const offer = h.action === "angebot";
+  const age = h.age != null ? h.age + (Date.now() / 1000 - h.found) : null;
+  const flags = (e.flags || []).map((f) => `<span class="chip">${esc(f)}</span>`);
+  const ck = h.checked;
+  if (ck) {
+    const st = ck.status;
+    flags.unshift(`<span class="chip ${st === "verfügbar" ? "ok" : "bad"}">${st === "verfügbar" ? "✓ noch zu haben" : esc(st)}</span>`);
+    if (ck.note) flags.push(`<span class="chip bad">${esc(ck.note)}</span>`);
+  }
+  if (h.baseline) flags.push('<span class="chip plain">vom Start</span>');
+  if (h.business) flags.push('<span class="chip plain">gewerblich</span>');
+  const cut = offer && h.price ? Math.round((1 - e.offer / h.price) * 100) : 0;
+  const badge = offer ? `Angebot −${cut} %` : `+${eur(e.profit)}`;
+  const todo = offer
+    ? `Angebot ${eur(e.offer)} machen → +${eur(e.offer_profit)} (jeder Euro weniger ist Gewinn)`
+    : `Kaufen – lohnt bis ${eur(e.max_buy)}`;
+  const img = safeImg(h.photo);
+  const cls = ["card"]; if (freshIds.has(h.id)) cls.push("fresh"); if (offer) cls.push("offer");
+  if (h.state === "gesehen" || h.state === "gekauft" || (ck && (ck.status !== "verfügbar" || ck.note))) cls.push("dim");
+  return `<div class="${cls.join(" ")}" data-id="${h.id}">
+    <a class="pic" href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener noreferrer" data-open="${h.id}">
+      ${img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      <span class="badge ${offer ? "offer" : ""}">${badge}</span>
+      ${age != null ? `<span class="agebadge" title="seit dem Hochladen (geschätzt)">vor ${esc(dur(age))}</span>` : ""}
+    </a>
+    <div class="cb">
+      <div class="ttl" title="${esc(h.title)}">${esc(h.title)}</div>
+      <div class="sub">${esc([h.brand !== h.title ? h.brand : "", h.size, h.cond].filter(Boolean).join(" · "))}</div>
+      <div class="money"><b>${eur2(h.price)}</b> <span class="small">· mit Schutz + Versand ${eur2(e.buy_total)}</span></div>
+      <div class="small">Wiederverkauf ~<b>${eur(e.value)}</b> · ${esc(e.name || "")}${e.comps ? ` · ${e.comps} Verkäufe verglichen` : ""}</div>
+      <div class="small" title="Wie sicher die Schätzung ist">Sicherheit ${pct(e.conf)}${e.sell_days ? ` · verkauft sich meist in ${String(e.sell_days).replace(".", ",")} Tagen` : ""}</div>
+      <div class="conf"><i style="width:${Math.round((e.conf || 0) * 100)}%"></i></div>
+      <div class="todo ${offer ? "offer" : ""}">${esc(todo)}</div>
+      <div class="small">Danach einstellen für ${eur(e.list_price)} · Suche: ${esc(h.watch_name || "")}</div>
+      <div class="chips">${flags.join("")}</div>
+      <div class="acts">
+        <a class="btn primary" href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener noreferrer" data-open="${h.id}">Öffnen</a>
+        <button class="btn" data-buy="${h.id}">${h.state === "gekauft" ? "✓ Gekauft" : "Gekauft"}</button>
+        <button class="btn x" data-hide="${h.id}" title="Ausblenden">✕</button>
+      </div>
+    </div></div>`;
+}
+function renderHits() {
+  const min = parseFloat($("fMin").value);
+  const showBase = $("fBase").checked, showSeen = $("fSeen").checked;
+  let list = [...hits.values()].filter((h) => h.state !== "ausgeblendet"
+    && (showBase || !h.baseline) && (showSeen || (h.state !== "gesehen" && h.state !== "gekauft"))
+    && (kind === "alle" || h.action === kind) && (isNaN(min) || (h.profit || 0) >= min));
+  const sort = $("fSort").value;
+  list.sort((a, b) => sort === "profit" ? (b.profit || 0) - (a.profit || 0) : sort === "score" ? (b.score || 0) - (a.score || 0) : b.found - a.found);
+  list = list.slice(0, 300);
+  $("hits").innerHTML = list.map(hitCard).join("");
+  const base = [...hits.values()].filter((h) => h.baseline).length;
+  $("hitInfo").textContent = `${list.length} angezeigt` + (base && !showBase ? ` · ${base} vom Start ausgeblendet` : "");
+  const empty = !list.length;
+  $("hitsEmpty").hidden = !empty;
+  if (empty) {
+    const p = status && status.package || {};
+    $("hitsEmpty").innerHTML = !p.generated ? "Zuerst ein Datenpaket laden (Einstellungen)."
+      : `Noch keine neuen Treffer. Der Sniper prüft jedes neue Inserat in deinen Suchen sofort${base && !showBase ? ` – ${base} passende Inserate vom Start siehst du mit „Inserate vom Start zeigen“` : ""}.`;
+  }
+}
+$("hits").addEventListener("click", async (ev) => {
+  const t = ev.target.closest("[data-buy],[data-hide],[data-open]");
+  if (!t) return;
+  if (t.dataset.open) { const h = hits.get(+t.dataset.open); if (h && h.state === "neu") { h.state = "gesehen"; api("/api/s/hit", {id: h.id, action: "gesehen"}).catch(() => {}); } return; }
+  ev.preventDefault();
+  if (t.dataset.hide) { const h = hits.get(+t.dataset.hide); h.state = "ausgeblendet"; renderHits(); api("/api/s/hit", {id: h.id, action: "ausgeblendet"}).catch((e) => toast(e.message)); }
+  if (t.dataset.buy) {
+    const h = hits.get(+t.dataset.buy); const e = h.est || {};
+    const def = h.action === "angebot" ? e.offer : h.price;
+    const v = prompt("Zu welchem Preis gekauft? (€, ohne Käuferschutz und Versand)", String(def).replace(".", ","));
+    if (v == null) return;
+    const price = parseFloat(v.replace(",", "."));
+    if (isNaN(price)) return toast("Bitte einen Preis eingeben.");
+    try { await api("/api/s/hit", {id: h.id, action: "gekauft", price}); h.state = "gekauft"; renderHits(); toast("Unter „Gekauft“ eingetragen."); } catch (err) { toast(err.message); }
+  }
+});
+
+// ---------- Suchen ----------
+let wBrands = [], wFams = [], famIndex = {};
+function tagList(el, arr, label) {
+  el.innerHTML = arr.map((x, i) => `<span class="tag">${esc(label ? label(x) : x)}<button data-i="${i}" title="entfernen">✕</button></span>`).join("");
+  el.querySelectorAll("button").forEach((b) => b.onclick = (ev) => { ev.preventDefault(); arr.splice(+b.dataset.i, 1); tagList(el, arr, label); });
+}
+async function suggest(input, list, kind) {
+  const q = input.value.trim();
+  const d = await api(`/api/s/${kind}?q=` + encodeURIComponent(q)).catch(() => ({}));
+  if (kind === "brands") list.innerHTML = (d.brands || []).map((b) => `<option value="${esc(b.name)}">`).join("");
+  else { (d.families || []).forEach((f) => famIndex[labelFam(f)] = f.key); list.innerHTML = (d.families || []).map((f) => `<option value="${esc(labelFam(f))}">`).join(""); }
+}
+const labelFam = (f) => `${f.label} (${(f.roots || []).join(", ")})`;
+const famLabel = (k) => Object.keys(famIndex).find((l) => famIndex[l] === k) || k;
+$("wBrand").addEventListener("input", () => suggest($("wBrand"), $("brandList"), "brands"));
+$("wFam").addEventListener("input", () => suggest($("wFam"), $("famList"), "families"));
+$("wBrand").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.value.trim()) { e.preventDefault(); wBrands.push(e.target.value.trim()); e.target.value = ""; tagList($("wBrands"), wBrands); } });
+$("wBrand").addEventListener("change", (e) => { const v = e.target.value.trim(); if (v && [...$("brandList").options].some((o) => o.value === v)) { wBrands.push(v); e.target.value = ""; tagList($("wBrands"), wBrands); } });
+function addFam(v) { const k = famIndex[v]; if (k && !wFams.includes(k)) { wFams.push(k); tagList($("wFams"), wFams, famLabel); } $("wFam").value = ""; }
+$("wFam").addEventListener("change", (e) => { if (famIndex[e.target.value]) addFam(e.target.value); });
+$("wFam").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (famIndex[e.target.value]) addFam(e.target.value); else toast("Bitte eine Kategorie aus der Liste wählen."); } });
+const CONDS = {neu_mit_etikett: "Neu mit Etikett", neu_ohne_etikett: "Neu ohne Etikett", sehr_gut: "Sehr gut", gut: "Gut", zufriedenstellend: "Zufriedenstellend"};
+$("wConds").innerHTML = Object.entries(CONDS).map(([k, l]) => `<label class="check"><input type="checkbox" value="${k}"> ${l}</label>`).join("");
+function resetForm() {
+  ["wId", "wName", "wText", "wBrand", "wFam", "wFrom", "wTo", "wSizes", "wEx", "wMin"].forEach((id) => $(id).value = "");
+  wBrands = []; wFams = []; tagList($("wBrands"), wBrands); tagList($("wFams"), wFams, famLabel);
+  $("wConds").querySelectorAll("input").forEach((c) => c.checked = false);
+  $("wSave").textContent = "Suche speichern";
+}
+$("wReset").onclick = resetForm;
+$("wSave").onclick = async () => {
+  if ($("wBrand").value.trim()) { wBrands.push($("wBrand").value.trim()); $("wBrand").value = ""; }
+  const body = {id: $("wId").value || null, name: $("wName").value, text: $("wText").value, brands: wBrands, fams: wFams,
+    price_from: $("wFrom").value, price_to: $("wTo").value, sizes: $("wSizes").value.split(","), exclude: $("wEx").value,
+    min_profit: $("wMin").value, conditions: [...$("wConds").querySelectorAll("input:checked")].map((c) => c.value)};
+  try { await api("/api/s/watch", body); toast("Suche gespeichert – sie läuft ab sofort."); resetForm(); loadWatches(); } catch (e) { toast(e.message); }
+};
+let customCache = [];
+async function loadWatches() {
+  let d; try { d = await api("/api/s/watches"); } catch (e) { return; }
+  customCache = d.custom;
+  const cap = d.capacity;
+  const slow = (cap.tiers[2] || 0) + (cap.tiers[4] || 0) + (cap.tiers[8] || 0);
+  $("capNote").innerHTML = `<b>${cap.watches} Suchen laufen.</b> Mit ${cap.rate} Abrufen pro Minute schafft der Sniper etwa ${cap.realtime} Suchen in jeder Runde`
+    + (slow ? ` – ${slow} weniger ergiebige werden nur jede 2.–8. Runde abgefragt. Mehr Tempo unter Einstellungen, oder weniger Nischen.` : ".");
+  $("customTbl").innerHTML = d.custom.length ? `<tr><th>Suche</th><th>Marken</th><th>Kategorien</th><th>Begriff</th><th class="num">Preis</th><th></th></tr>` +
+    d.custom.map((w) => { const s = w.spec; return `<tr><td><label class="check"><input type="checkbox" data-wtog="${w.id}" ${w.enabled ? "checked" : ""}> ${esc(w.name)}</label></td>
+      <td>${esc((s.brands || []).join(", "))}</td><td>${esc((s.fams || []).map(famLabel).join(", "))}</td><td>${esc(s.text || "")}</td>
+      <td class="num">${s.price_from || s.price_to ? esc(`${s.price_from || 0}–${s.price_to || "∞"} €`) : ""}</td>
+      <td class="num"><button class="btn small" data-wedit="${w.id}">Ändern</button> <button class="btn small" data-wdel="${w.id}">Löschen</button></td></tr>`; }).join("")
+    : `<tr><td class="small">Noch keine eigene Suche. Tipp: Was du gut kennst (Marke, Modell, Größe), kannst du am besten weiterverkaufen.</td></tr>`;
+  const s = settings || (await api("/api/s/settings")).settings;
+  settings = settings || s;
+  $("nAuto").checked = !!s.auto; $("nCount").value = s.niche_count;
+  const roots = (await api("/api/s/settings")).roots;
+  $("nRoots").innerHTML = roots.map((r) => `<label class="check"><input type="checkbox" data-root="${esc(r)}" ${(s.niche_roots || []).includes(r) ? "checked" : ""}> ${esc(r)}</label>`).join("") || '<span class="small">–</span>';
+  $("nRoots").querySelectorAll("input").forEach((c) => c.onchange = saveNicheSettings);
+  $("nicheTbl").innerHTML = d.niches.length ? `<tr><th>Nische</th><th>Kategorie</th><th class="num">Inserate mit Gewinn/Tag</th><th class="num">Ø Gewinn</th><th class="num">Kurs</th><th>Status</th></tr>` +
+    d.niches.slice(0, 80).map((n) => `<tr><td><label class="check"><input type="checkbox" data-ntog="${esc(n.ticker)}" ${n.off ? "" : "checked"}> ${esc(n.name)}</label></td>
+      <td>${esc(n.family || "")} <span class="small">${esc((n.roots || []).join(", "))}</span></td><td class="num">${(n.deals_day || 0).toFixed(1).replace(".", ",")}</td>
+      <td class="num">${eur(n.avg_profit)}</td><td class="num">${eur(n.kurs)}</td><td>${n.active ? '<span class="pill ok">wird gesucht</span>' : n.off ? '<span class="pill">abgewählt</span>' : '<span class="pill">nicht unter den besten</span>'}</td></tr>`).join("")
+    : `<tr><td class="small">Keine Nischen im Datenpaket.</td></tr>`;
+  const tierTxt = {1: "jede Runde", 2: "jede 2. Runde", 4: "jede 4. Runde", 8: "jede 8. Runde"};
+  $("activeTbl").innerHTML = d.active.length ? `<tr><th>Suche</th><th>Art</th><th>Takt</th><th class="num">Abrufe</th><th class="num">neue Inserate</th><th class="num">Treffer</th><th class="num">nächster Abruf</th><th></th></tr>` +
+    d.active.map((w) => { const c = w.clock; const takt = !w.ready ? "erster Abruf …" : c.locked ? `<span class="pill ok">im Takt ±${(c.width / 2).toFixed(1).replace(".", ",")} s</span>` : c.width != null ? `<span class="pill warn">lernt (±${Math.round(c.width / 2)} s)</span>` : '<span class="pill">lernt</span>';
+      return `<tr><td>${esc(w.name)}${w.overflow ? ' <span class="pill warn" title="Mehr neue Inserate als auf eine Seite passen – Suche enger fassen">zu breit</span>' : ""}${w.last_error ? ` <span class="pill warn" title="${esc(w.last_error)}">Fehler</span>` : ""}</td>
+      <td>${w.kind === "eigene" ? "eigene" : "Nische"} · ${tierTxt[w.tier]}</td><td>${takt}</td><td class="num">${w.polls}</td><td class="num">${w.new}</td><td class="num">${w.hits}</td>
+      <td class="num">${w.next_in <= 0 ? "jetzt" : "in " + dur(w.next_in)}</td><td><a href="${esc(safeUrl(w.url))}" target="_blank" rel="noopener noreferrer" class="small">auf Vinted</a></td></tr>`; }).join("")
+    : `<tr><td class="small">Keine Suche aktiv.</td></tr>`;
+}
+$("customTbl").addEventListener("click", async (ev) => {
+  const t = ev.target;
+  if (t.dataset.wdel) { if (!confirm("Diese Suche löschen?")) return; await api("/api/s/watch/delete", {id: +t.dataset.wdel}); loadWatches(); }
+  if (t.dataset.wedit) {
+    const w = customCache.find((x) => x.id === +t.dataset.wedit); if (!w) return; const s = w.spec;
+    $("wId").value = w.id; $("wName").value = w.name; $("wText").value = s.text || ""; $("wFrom").value = s.price_from ?? ""; $("wTo").value = s.price_to ?? "";
+    $("wSizes").value = (s.sizes || []).join(", "); $("wEx").value = s.exclude || ""; $("wMin").value = s.min_profit ?? "";
+    wBrands = [...(s.brands || [])]; wFams = [...(s.fams || [])]; tagList($("wBrands"), wBrands); tagList($("wFams"), wFams, famLabel);
+    $("wConds").querySelectorAll("input").forEach((c) => c.checked = (s.conditions || []).includes(c.value));
+    $("wSave").textContent = "Änderungen speichern"; window.scrollTo({top: 0, behavior: "smooth"});
+  }
+});
+$("customTbl").addEventListener("change", async (ev) => { const t = ev.target; if (t.dataset.wtog) { await api("/api/s/watch/toggle", {id: +t.dataset.wtog, on: t.checked}); loadWatches(); } });
+$("nicheTbl").addEventListener("change", async (ev) => { const t = ev.target; if (t.dataset.ntog) { await api("/api/s/niche/toggle", {ticker: t.dataset.ntog, on: t.checked}); settings = null; loadWatches(); } });
+async function saveNicheSettings() {
+  const roots = [...$("nRoots").querySelectorAll("input:checked")].map((c) => c.dataset.root);
+  try { settings = (await api("/api/s/settings", {auto: $("nAuto").checked, niche_count: +$("nCount").value || 0, niche_roots: roots})).settings; loadWatches(); }
+  catch (e) { toast(e.message); }
+}
+$("nAuto").onchange = saveNicheSettings; $("nCount").onchange = saveNicheSettings;
+
+// ---------- Gekauft ----------
+async function loadPortfolio() {
+  let d; try { d = await api("/api/s/portfolio"); } catch (e) { return; }
+  const s = d.sum;
+  $("pfTiles").innerHTML = [
+    ["Artikel", s.n], ["Eingesetzt", eur(s.invested)], ["Gewinn realisiert", eur(s.realized)],
+    ["Gewinn erwartet (offen)", eur(s.expected_open)], ["Ø Tage bis Verkauf", s.days_avg == null ? "–" : s.days_avg.toFixed(1).replace(".", ",")]
+  ].map(([l, v]) => `<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  const states = ["gekauft", "eingestellt", "verkauft"];
+  $("pfTbl").innerHTML = d.rows.length ? `<tr><th>Artikel</th><th class="num">Kaufpreis</th><th class="num">Kosten</th><th class="num">Wert</th><th class="num">Einstellen für</th><th>Status</th><th class="num">Verkauft für</th><th class="num">Gewinn</th><th></th></tr>` +
+    d.rows.map((r) => { const profit = r.state === "verkauft" && r.sold_price != null ? r.sold_price - r.buy_price - (r.costs || 0) - 0.5 : (r.value || 0) - r.buy_price - (r.costs || 0) - 0.5;
+      return `<tr data-pid="${r.id}"><td><a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a><div class="small">${esc(r.note || "")} · ${new Date(r.bought * 1000).toLocaleDateString("de-DE")}</div></td>
+      <td class="num"><input type="number" step="0.5" data-f="buy_price" value="${r.buy_price ?? ""}"></td><td class="num"><input type="number" step="0.1" data-f="costs" value="${r.costs ?? ""}"></td>
+      <td class="num">${eur(r.value)}</td><td class="num"><input type="number" step="1" data-f="list_price" value="${r.list_price ?? ""}"></td>
+      <td><select data-f="state">${states.map((x) => `<option ${x === r.state ? "selected" : ""}>${x}</option>`).join("")}</select></td>
+      <td class="num"><input type="number" step="0.5" data-f="sold_price" value="${r.sold_price ?? ""}"></td>
+      <td class="num ${profit >= 0 ? "ok-ink" : "bad-ink"}">${r.state === "verkauft" ? "" : "~"}${eur(profit)}</td><td><button class="btn small" data-pdel="${r.id}">✕</button></td></tr>`; }).join("")
+    : `<tr><td class="small">Noch nichts gekauft. Auf einem Treffer „Gekauft“ drücken.</td></tr>`;
+}
+$("pfTbl").addEventListener("change", async (ev) => {
+  const t = ev.target, tr = t.closest("tr"); if (!t.dataset.f || !tr) return;
+  try { await api("/api/s/portfolio", {id: +tr.dataset.pid, [t.dataset.f]: t.value}); loadPortfolio(); } catch (e) { toast(e.message); }
+});
+$("pfTbl").addEventListener("click", async (ev) => { const t = ev.target; if (t.dataset.pdel && confirm("Eintrag löschen?")) { await api("/api/s/portfolio", {id: +t.dataset.pdel, delete: true}); loadPortfolio(); } });
+
+// ---------- Statistik ----------
+async function loadStats() {
+  let d; try { d = await api("/api/s/stats"); } catch (e) { return; }
+  const t = d.total, l = d.latency;
+  $("stTiles").innerHTML = [
+    ["Abrufe (24 Std.)", t.polls.toLocaleString("de-DE")], ["Neue Inserate geprüft", t.new_items.toLocaleString("de-DE")],
+    ["Treffer", t.hits], ["Alarme", t.alerts], ["Gewinn in Treffern", eur(t.profit)],
+    ["Alter beim Fund (Median)", dur(l.median)], ["… bei 90 %", dur(l.p90)], ["Bremsungen durch Vinted", t.throttled]
+  ].map(([lab, v]) => `<div class="tile"><div class="v">${v}</div><div class="l">${lab}</div></div>`).join("");
+  const max = Math.max(1, ...l.hist.map((h) => h.n));
+  const labels = ["unter 30 s", "30–60 s", "1–1,5 Min.", "1,5–2 Min.", "2–3 Min.", "3–5 Min.", "5–10 Min.", "10–60 Min."];
+  $("latHist").innerHTML = l.n ? l.hist.map((h, i) => `<div class="r" title="${h.n} Inserate"><span>${labels[i]}</span><span class="b" style="width:${(h.n / max) * 100}%"></span><span class="n">${h.n}</span></div>`).join("")
+    : '<span class="small">Noch keine Messwerte – sie entstehen, sobald neue Inserate gefunden werden.</span>';
+  $("hourTbl").innerHTML = `<tr><th>Stunde</th><th class="num">Abrufe</th><th class="num">Erneuerungen</th><th class="num">neue Inserate</th><th class="num">Treffer</th><th class="num">Alarme</th><th class="num">Ø Alter beim Fund</th><th class="num">Bremsungen</th></tr>` +
+    d.hours.slice().reverse().map((h) => `<tr><td>${new Date(h.hour * 3600000).toLocaleString("de-DE", {weekday: "short", hour: "2-digit", minute: "2-digit"})}</td>
+      <td class="num">${h.polls}</td><td class="num">${h.fresh}</td><td class="num">${h.new_items}</td><td class="num">${h.hits}</td><td class="num">${h.alerts}</td>
+      <td class="num">${h.lat_n ? dur(h.lat_sum / h.lat_n) : "–"}</td><td class="num">${h.throttled}</td></tr>`).join("");
+}
+
+// ---------- Preis-Check ----------
+async function lookup() {
+  const q = $("lkQ").value.trim(); if (!q) return;
+  const d = await api("/api/s/lookup?q=" + encodeURIComponent(q)).catch((e) => ({error: e.message}));
+  const r = d.results || [];
+  $("lkTbl").innerHTML = r.length ? `<tr><th>Wert</th><th>Kategorie</th><th class="num">Kurs</th><th class="num">übliche Spanne</th><th class="num">Verkäufe 30 Tage</th><th class="num">Verkauf nach</th><th class="num">Einstellen für</th></tr>` +
+    r.map((t) => `<tr><td>${esc(t.name)} <span class="small">${t.kind === "produkt" ? "Modell" : "Marke"}</span></td><td>${esc(t.family || "")}</td><td class="num"><b>${eur(t.kurs)}</b></td>
+      <td class="num">${t.lo ? eur(t.lo) + " – " + eur(t.hi) : "–"}</td><td class="num">${t.sales_30d || 0}</td><td class="num">${t.hours_med ? dur(t.hours_med * 3600) : "–"}</td><td class="num">${eur(t.list_price)}</td></tr>`).join("")
+    : `<tr><td class="small">${esc(d.error || "Nichts gefunden. Versuch es mit Marke und Modell, z. B. „nike dunk“.")}</td></tr>`;
+}
+$("lkGo").onclick = lookup; $("lkQ").addEventListener("keydown", (e) => { if (e.key === "Enter") lookup(); });
+$("evGo").onclick = async () => {
+  try {
+    const d = await api("/api/s/bewerten", {title: $("evTitle").value, brand: $("evBrand").value, price: parseFloat($("evPrice").value), cond: $("evCond").value});
+    if (!d.ok) { $("evOut").innerHTML = `<div class="note">${esc(d.why)}</div>`; return; }
+    const e = d.est;
+    const verdict = e.action === "kaufen" ? `<b class="ok-ink">Lohnt sich: ~${eur(e.profit)} Gewinn</b>` : e.action === "angebot" ? `<b>Nur mit Angebot: ${eur(e.offer)} bieten → ~${eur(e.offer_profit)} Gewinn</b>` : `<b class="bad-ink">Zu teuer – lohnt sich bis ${eur(e.max_buy)}</b>`;
+    $("evOut").innerHTML = `<div class="note">${verdict}<br>Wiederverkauf ~${eur(e.value)} (${esc(e.name)}, ${e.level === "produkt" ? "Modell" : e.level === "modell" ? "ähnliche Verkäufe" : "Marke"}) · Sicherheit ${pct(e.conf)}
+      · Kosten beim Kauf ${eur2(e.buy_total)} · Einstellen für ${eur(e.list_price)}${(e.flags || []).length ? "<br>⚠ " + esc(e.flags.join(" · ")) : ""}</div>`;
+  } catch (err) { toast(err.message); }
+};
+
+// ---------- Einstellungen ----------
+async function loadSettings() {
+  const d = await api("/api/s/settings"); settings = d.settings; const s = settings;
+  $("sDomain").innerHTML = d.domains.map((x) => `<option ${x === s.domain ? "selected" : ""}>${x}</option>`).join("");
+  $("sMin").value = s.min_profit; $("sConf").value = Math.round(s.min_conf * 100); $("sBudget").value = s.budget; $("sShip").value = s.ship_in;
+  $("sCheck").value = s.pruefen; $("sOffers").checked = s.offers; $("sOfferMax").value = Math.round(s.offer_max * 100);
+  $("sKids").checked = s.hide_kids; $("sAcc").checked = s.hide_accessory; $("sFake").checked = s.hide_fake; $("sBiz").checked = s.hide_business;
+  $("sRate").value = String(s.rate); if (!$("sRate").value) { $("sRate").insertAdjacentHTML("beforeend", `<option value="${s.rate}">${s.rate}</option>`); $("sRate").value = String(s.rate); }
+  const a = s.alerts;
+  $("aTgOn").checked = a.telegram.on; $("aTgChat").value = a.telegram.chat || ""; $("aTgToken").value = ""; $("aTgToken").placeholder = a.telegram.has_token ? "gespeichert – leer lassen zum Behalten" : "";
+  $("aDcOn").checked = a.discord.on; $("aDcUrl").value = ""; $("aDcUrl").placeholder = a.discord.has_url ? "gespeichert – leer lassen zum Behalten" : "https://discord.com/api/webhooks/…";
+  $("aNtOn").checked = a.ntfy.on; $("aNtServer").value = a.ntfy.server || ""; $("aNtTopic").value = a.ntfy.topic || "";
+  const p = s.paket; $("pkServer").value = p.server || ""; $("pkName").value = p.name || ""; $("pkPass").value = ""; $("pkPass").placeholder = p.has_password ? "gespeichert" : "";
+  browserState(); renderPkg();
+}
+function renderPkg() {
+  const p = status && status.package || {};
+  $("pkStatus").innerHTML = p.generated
+    ? `<b>Stand ${new Date(p.generated * 1000).toLocaleString("de-DE")}</b> (${p.source === "server" ? "vom Server" : "aus Datei"}) · ${p.tickers} Werte · ${(p.comps || 0).toLocaleString("de-DE")} Vergleichsartikel · ${p.niches} Nischen · ${p.sales || 0} erkannte Verkäufe in der Datenbasis`
+      + (p.expired ? ' · <b class="bad-ink">veraltet</b>' : ` · gültig bis ${new Date(p.valid_until * 1000).toLocaleDateString("de-DE")}`)
+    : "<b>Noch kein Datenpaket geladen.</b> Trag die Adresse des Servers und dein Konto ein, oder lade eine Paket-Datei.";
+}
+function collect() {
+  const tg = {on: $("aTgOn").checked, chat: $("aTgChat").value.trim()}; if ($("aTgToken").value.trim()) tg.token = $("aTgToken").value.trim();
+  const dc = {on: $("aDcOn").checked}; if ($("aDcUrl").value.trim()) dc.url = $("aDcUrl").value.trim();
+  return {min_profit: +$("sMin").value || 0, min_conf: (+$("sConf").value || 0) / 100, budget: +$("sBudget").value || 0, ship_in: +$("sShip").value || 0,
+    pruefen: $("sCheck").value, offers: $("sOffers").checked, offer_max: (+$("sOfferMax").value || 20) / 100,
+    hide_kids: $("sKids").checked, hide_accessory: $("sAcc").checked, hide_fake: $("sFake").checked, hide_business: $("sBiz").checked,
+    rate: +$("sRate").value, domain: $("sDomain").value,
+    alerts: {telegram: tg, discord: dc, ntfy: {on: $("aNtOn").checked, server: $("aNtServer").value.trim() || "https://ntfy.sh", topic: $("aNtTopic").value.trim()}}};
+}
+$("sSave").onclick = async () => {
+  try { settings = (await api("/api/s/settings", collect())).settings; $("sSaved").textContent = "✓ gespeichert"; setTimeout(() => $("sSaved").textContent = "", 2500); loadSettings(); }
+  catch (e) { toast(e.message); }
+};
+document.querySelectorAll("[data-test]").forEach((b) => b.onclick = async () => {
+  b.disabled = true;
+  try { await api("/api/s/settings", collect()); await api("/api/s/alarm/test", {channel: b.dataset.test}); toast("✓ Testalarm verschickt – schau aufs Handy."); }
+  catch (e) { toast(e.message, 6000); } finally { b.disabled = false; }
+});
+$("aTgFind").onclick = async () => {
+  try { const d = await api("/api/s/telegram/chat", {token: $("aTgToken").value.trim()}); $("aTgChat").value = d.chat; toast(`Chat gefunden${d.name ? ": " + d.name : ""}. Jetzt speichern.`); }
+  catch (e) { toast(e.message, 6000); }
+};
+function browserState() {
+  $("aBrowserState").textContent = !("Notification" in window) ? "Dieser Browser kann keine Benachrichtigungen." :
+    Notification.permission === "granted" ? "✓ erlaubt – solange diese Seite offen ist" : Notification.permission === "denied" ? "blockiert (in den Browser-Einstellungen freigeben)" : "";
+}
+$("aBrowser").onclick = async () => { if ("Notification" in window) { await Notification.requestPermission(); browserState(); } };
+$("pkLogin").onclick = async () => {
+  const b = $("pkLogin"); b.disabled = true; b.textContent = "Lade …";
+  try { const d = await api("/api/s/paket/server", {server: $("pkServer").value, name: $("pkName").value, password: $("pkPass").value}); toast(d.updated ? "✓ Datenpaket geladen" : "✓ Angemeldet – das Paket ist aktuell"); await loadStatus(); loadSettings(); }
+  catch (e) { toast(e.message, 6000); } finally { b.disabled = false; b.textContent = "Anmelden und laden"; }
+};
+$("pkReload").onclick = async () => {
+  try { const d = await api("/api/s/paket/laden", {}); toast(d.updated ? "✓ Neue Fassung geladen" : "Das Paket ist schon aktuell."); await loadStatus(); renderPkg(); }
+  catch (e) { toast(e.message, 6000); }
+};
+$("pkFile").onchange = async (ev) => {
+  const f = ev.target.files[0]; if (!f) return;
+  try { await api("/api/s/paket/datei", await f.arrayBuffer(), true); toast("✓ Datenpaket geladen"); await loadStatus(); renderPkg(); }
+  catch (e) { toast(e.message, 6000); } finally { ev.target.value = ""; }
+};
+
+// ---------- Takt der Oberfläche ----------
+async function tick() { await loadStatus(); await loadHits(); }
+tick();
+setInterval(loadHits, 2000);
+setInterval(loadStatus, 4000);
+setInterval(() => { if (view === "suchen") loadWatches(); if (view === "statistik") loadStats(); }, 8000);
+setInterval(() => { if (view === "treffer") renderHits(); }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && view === "treffer") { unseen = 0; updateCount(); } });
+</script>
+</body>
+</html>

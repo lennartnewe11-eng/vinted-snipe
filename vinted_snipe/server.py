@@ -20,6 +20,7 @@ from .insights import overview
 from .konten import Konten, konten_path
 from .market import MarketEngine
 from .mstore import MarketStore, market_db_path
+from .paket import PaketCache, build_package
 from .radar import RadarEngine
 from .scraper import CONDITIONS, DOMAINS, VintedClient, VintedError, query_from_vinted_url
 from .store import DEFAULT_DB, Store
@@ -50,6 +51,8 @@ class App:
         # Im Netz ohne Konto (z. B. frisch auf der NAS): Einrichtungscode aus dem Protokoll, mit dem man
         # im Browser das erste Admin-Konto anlegt. Ohne den Code kommt niemand hinein.
         self.setup_code: str | None = None
+        # Datenpaket für den Sniper der Kunden: wird im Hintergrund gebaut und alle 3 Std. erneuert
+        self.paket = PaketCache(self.build_paket)
         if start_feed:
             self.set_mode(self.mode)
 
@@ -65,6 +68,11 @@ class App:
             self.market.stop()
             self.engine.start()
         return {"mode": mode}
+
+    def build_paket(self) -> dict:
+        mk = self.market
+        return build_package(self.mstore, mk.boerse, mk.brand_ids, offer=mk.config.get("offer_discount", "auto"),
+                             ship_in=float(mk.config.get("ship_in", 4.5)), domain=mk.config.get("domain", "de"))
 
     def insights(self) -> dict:
         now = time.time()
@@ -155,7 +163,8 @@ PUBLIC_POST = {"/api/v3/login", "/api/v3/logout"}
 KUNDE_GET = {"/", "/markt.html", "/api/v3/deals", "/api/v3/deals/round", "/api/v3/pulse", "/api/v3/market",
              "/api/v3/boerse", "/api/v3/boerse/panel", "/api/v3/boerse/families", "/api/v3/boerse/detail",
              "/api/v3/nischen", "/api/v3/nischen/detail", "/api/v3/nischen/kategorien",
-             "/api/v3/nischen/marken", "/api/v3/config", "/api/v3/ich", "/api/v3/segments"}
+             "/api/v3/nischen/marken", "/api/v3/config", "/api/v3/ich", "/api/v3/segments",
+             "/api/v4/paket", "/api/v4/paket/status"}
 KUNDE_POST = {"/api/v3/deals/round", "/api/v3/run", "/api/v3/nischen/neu", "/api/v3/nischen/loeschen",
               "/api/v3/nischen/jetzt", "/api/v3/ich/passwort"}
 # Einstellungen, die Kunden sehen dürfen (keine Pfade, keine Sicherungen)
@@ -173,6 +182,30 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, body: bytes, ctype: str):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _paket(self) -> None:
+        """Datenpaket für den Sniper: gzip-JSON, mit ETag (unverändert: 304, ohne Daten)."""
+        body, etag = self.app.paket.get()
+        if body is None:
+            err = self.app.paket.error
+            self._json(503, {"error": f"Datenpaket konnte nicht erstellt werden: {err}" if err else
+                             "Das Datenpaket wird gerade erstellt – bitte in einer Minute erneut versuchen.",
+                             "retry": 60})
+            return
+        if (self.headers.get("If-None-Match") or "").strip('" ') == etag:
+            self.send_response(304)
+            self.send_header("ETag", f'"{etag}"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("ETag", f'"{etag}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -360,6 +393,10 @@ class Handler(BaseHTTPRequestHandler):
                              "system": {"dienst": bool((self.app.wach.status() if self.app.wach else {}).get("dienst"))}})
         elif u.path == "/api/v3/ich":
             self._json(200, self._ich())
+        elif u.path == "/api/v4/paket":
+            self._paket()
+        elif u.path == "/api/v4/paket/status":
+            self._json(200, self.app.paket.status())
         elif u.path == "/api/v3/nutzer":
             self._json(200, {"users": self.app.konten.list()})
         elif u.path in ("/", "/markt.html"):
