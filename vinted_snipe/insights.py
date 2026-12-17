@@ -33,6 +33,10 @@ def tracking(store: MarketStore, now: float) -> dict:
                      now - 86400)[0][0]
     unklar = q("SELECT COUNT(*) FROM items WHERE status='unklar'")[0][0]
     sales_24h = q("SELECT COUNT(*) FROM sales WHERE ts >= ?", now - 86400)[0][0]
+    # Letzte Stunde: zeigt sofort, ob gerade Verkäufe erkannt werden
+    h = q("SELECT COUNT(*), SUM(sold=1) FROM checks WHERE ts >= ?", now - 3600)[0]
+    hour = {"checks": h[0] or 0, "sold": h[1] or 0,
+            "found": q("SELECT COUNT(*) FROM sales WHERE found >= ?", now - 3600)[0][0]}
     # Stichprobe nach Alter: welcher Anteil ist nach x Stunden verkauft?
     curve = []
     for lo, hi, label in ((0, 12, "bis 12 Std."), (12, 48, "1–2 Tage"), (48, 120, "2–5 Tage"), (120, 1e9, "ab 5 Tagen")):
@@ -44,7 +48,7 @@ def tracking(store: MarketStore, now: float) -> dict:
                              "ORDER BY RANDOM() LIMIT 3000", now - 30 * 3600, now - 6 * 3600)]
     seen_once = sum(1 for x in spans if x < 1) / len(spans) if spans else None
     return {"by_reason": by, "weg_sold_share": share, "open_weg": open_weg, "unklar": unklar,
-            "sales_24h": sales_24h,
+            "sales_24h": sales_24h, "hour": hour,
             "est_sales_24h": round(sales_24h + share * open_weg_24h) if share is not None else None,
             "curve": curve, "watch_min": _median(spans), "seen_once": seen_once}
 
@@ -156,8 +160,8 @@ def overview(store: MarketStore, segments: dict, now: float | None = None, days:
         b["url"] = f"https://{host}/items/{b['id']}"
 
     recent = [dict(r) for r in q(
-        "SELECT id, ts, title, brand, cat_path, cat, size, cond, price, list_price, hours FROM sales "
-        "ORDER BY ts DESC LIMIT 25")]
+        "SELECT id, ts, found, title, brand, cat_path, cat, size, cond, price, list_price, hours FROM sales "
+        "ORDER BY COALESCE(found, ts) DESC LIMIT 25")]
     for r in recent:
         r["url"] = f"https://{host}/items/{r['id']}"
         r["paid"] = paid_price(r["price"], offer)

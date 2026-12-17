@@ -259,6 +259,8 @@ class MarketEngine:
         self.last_backup = 0.0
         self.backup_info: dict = store.get_setting("last_backup") or {}
         self.verify: list[int] = []                    # Top-Deals, die vor dem Anzeigen geprüft werden
+        self.check_credit: dict[str, float] = {}       # Guthaben je Art der Nachprüfung (siehe check_mix)
+        self.recent_check_kinds: list[str] = []         # Anlass der letzten 10 Nachprüfungen
         self.status: dict = {"phase": "startet", "last_error": None, "last_error_ts": 0}
         # Kategorien, aufgeteilte Bereiche, gezielte Abfragen
         self.cats: list[dict] = []
@@ -1067,10 +1069,38 @@ class MarketEngine:
         return max(0.01, min(0.5, checks_per_hour / per_hour))
 
     # ---------- Nachprüfen ----------
+    def check_mix(self) -> dict[str, float]:
+        """Anteile der Nachprüfungen je Art (nach den Nischen). Feste Anteile statt strikter Reihenfolge:
+        Sonst verdrängt ein Rückstand (z. B. nach einer Pause) alles andere – vor allem die
+        Zufallsstichprobe, aus der die ehrliche Verkaufsquote kommt."""
+        if self.panel_on():
+            return {"panel": P.CHECK_PART, "weg": 0.35, "probe": 0.15}
+        return {"weg": 0.7, "probe": 0.3}
+
+    def _next_due(self, now: float) -> list[dict]:
+        """Nächste fällige Nachprüfung, reihum nach den Anteilen aus ``check_mix`` (Defizit-Verfahren).
+        Arten ohne fällige Prüfung werden übersprungen, ihr Anteil geht an die übrigen."""
+        mix = self.check_mix()
+        for k, w in mix.items():
+            self.check_credit[k] = self.check_credit.get(k, 0.0) + w
+        for k in sorted(mix, key=lambda k: -self.check_credit[k]):
+            due = self.store.due_checks(now, limit=1, kind=k)
+            if due:
+                self.check_credit[k] -= 1.0
+                break
+        else:
+            due = []
+        for k in mix:      # ungenutztes Guthaben nicht ansammeln (sonst Schübe nach leeren Phasen)
+            self.check_credit[k] = max(-1.0, min(1.0, self.check_credit[k]))
+        return due
+
     def check_some(self) -> None:
         now = time.time()
         item, reason = None, "vorab"
-        while self.verify:
+        # Prüfung vor dem Anzeigen höchstens für 4 von 10 Nachprüfungen (die Deals-Seite lädt alle 30 s neu
+        # und würde sonst alle Nachprüfungen für sich beanspruchen)
+        vorab_ok = sum(1 for k in self.recent_check_kinds if k == "vorab") < 4
+        while self.verify and vorab_ok:
             cand = self.store.get(self.verify.pop(0))
             if cand and cand["status"] == "aktiv" and (not cand["checked_at"] or now - cand["checked_at"] > 900):
                 item = cand
@@ -1080,7 +1110,9 @@ class MarketEngine:
             if cand and cand["status"] == "aktiv" and cand["brand_key"] not in self.brand_ids:
                 item, reason = cand, "marke"
         if item is None:
-            due = self.store.due_checks(now, limit=1)
+            due = self.store.due_checks(now, limit=1, kind="nische")
+            if not due:
+                due = self._next_due(now)
             if not due:
                 return
             item = due[0]
@@ -1089,6 +1121,7 @@ class MarketEngine:
             reason = ("nische" if item.get("_niche") else "weg" if item["status"] == "weg" and not panel_due else "erneut" if item["status"] == "unklar"
                       else "panel" if panel_due else "erneut" if item["checked_at"]
                       else "deal" if (item["profit"] or 0) >= 10 else "stichprobe")
+        self.recent_check_kinds = (self.recent_check_kinds + [reason])[-10:]
         url = f"https://www.{_host(self.config['domain'])}/items/{item['id']}"
         d = self.client.fetch_item(url)
         if d is not None and getattr(d, "brand_id", "") and item.get("brand_key") \

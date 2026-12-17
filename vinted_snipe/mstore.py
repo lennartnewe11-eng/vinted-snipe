@@ -217,6 +217,10 @@ class MarketStore:
                 self._db.execute("ALTER TABLE checks ADD COLUMN reason TEXT")
             if "panel" not in {r[1] for r in self._db.execute("PRAGMA table_info(items)")}:
                 self._db.execute("ALTER TABLE items ADD COLUMN panel INTEGER")   # Stichprobe des Markenpanels
+            if "found" not in {r[1] for r in self._db.execute("PRAGMA table_info(sales)")}:
+                self._db.execute("ALTER TABLE sales ADD COLUMN found REAL")      # wann der Verkauf erkannt wurde
+            self._db.execute("CREATE INDEX IF NOT EXISTS sales_found ON sales(found)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS items_panel_due ON items(check_due) WHERE panel IN (1,2)")
 
     # ---------- Einstellungen ----------
     def get_setting(self, key, default=None):
@@ -330,35 +334,46 @@ class MarketStore:
                 ts = (min(last, now) + now) / 2 if not fast else last
                 hours = max(0.0, (ts - item["first_seen"]) / 3600)
                 self._db.execute(
-                    "INSERT OR REPLACE INTO sales VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO sales (id, ts, title, brand, brand_key, cat, cat_path, size, cond, "
+                    "price, list_price, hours, fast, found) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (item["id"], ts, item["title"], item["brand"], item["brand_key"], item["cat"], cat_path,
-                     item["size"], item["cond"], price, item["price_first"], hours, 1 if fast else 0))
+                     item["size"], item["cond"], price, item["price_first"], hours, 1 if fast else 0, now))
         return status
 
-    def due_checks(self, now: float, limit: int = 20) -> list[dict]:
-        """Was als Nächstes nachgeprüft werden sollte: erst die Stichprobe des Markenpanels (sie ist die
-        Grundlage der Börse und genau so groß, wie das Tempo hergibt), dann Verschwundene, dann übrige
-        fällige Stichproben."""
-        queries = (
-            # Kurs auf Abruf: im vollständigen Durchlauf fehlende Inserate einer Nische
-            ("SELECT i.*, 1 AS _niche FROM items i JOIN niche_items n ON n.item = i.id "
-             "WHERE n.gone IS NOT NULL AND i.status = 'weg' AND (i.checked_at IS NULL OR i.checked_at < n.gone) "
-             "GROUP BY i.id ORDER BY MIN(n.gone) LIMIT ?", False),
-            ("SELECT * FROM items WHERE panel IN (1,2) AND check_due IS NOT NULL AND check_due <= ? "
-             "AND status IN ('aktiv','unklar','weg') ORDER BY check_due LIMIT ?", True),
-            ("SELECT * FROM items WHERE status='weg' AND checked_at IS NULL ORDER BY COALESCE(value,0) DESC, "
-             "gone_at DESC LIMIT ?", False),
-            ("SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? AND status IN ('aktiv','unklar') "
-             "ORDER BY check_due LIMIT ?", True),
-        )
+    CHECK_KINDS = ("nische", "panel", "weg", "probe")
+    FRESH_GONE_S = 6 * 3600       # so lange verschwundene Inserate zuerst prüfen (Verkaufszeit noch genau)
+
+    def due_checks(self, now: float, limit: int = 20, kind: str | None = None) -> list[dict]:
+        """Was als Nächstes nachgeprüft werden sollte, je Art:
+
+        * ``nische``: im vollständigen Durchlauf einer Nische fehlende Inserate,
+        * ``panel``: fällige Stichprobe des Markenpanels (Grundlage der Börse),
+        * ``weg``: aus der Liste verschwundene – zuerst die der letzten Stunden, dann nach Wert,
+        * ``probe``: übrige fällige Stichproben und Wiederholungen („reserviert“, Kauf läuft).
+
+        Ohne ``kind`` alle Arten in dieser Reihenfolge. Der Scanner fragt die Arten einzeln ab und teilt
+        die Nachprüfungen anteilig auf, damit keine Art die anderen dauerhaft verdrängt."""
+        q = {
+            "nische": ("SELECT i.*, 1 AS _niche FROM items i JOIN niche_items n ON n.item = i.id "
+                       "WHERE n.gone IS NOT NULL AND i.status = 'weg' AND (i.checked_at IS NULL OR i.checked_at < n.gone) "
+                       "GROUP BY i.id ORDER BY MIN(n.gone) LIMIT ?", ()),
+            # „+status“: nach Termin suchen, nicht über den Status-Index (sonst alle aktiven Inserate durchgehen)
+            "panel": ("SELECT * FROM items WHERE panel IN (1,2) AND check_due IS NOT NULL AND check_due <= ? "
+                      "AND +status IN ('aktiv','unklar','weg') ORDER BY check_due LIMIT ?", (now,)),
+            "weg": ("SELECT * FROM items WHERE status='weg' AND checked_at IS NULL "
+                    "ORDER BY (gone_at >= ?) DESC, COALESCE(value,0) DESC, gone_at DESC LIMIT ?",
+                    (now - self.FRESH_GONE_S,)),
+            "probe": ("SELECT * FROM items WHERE check_due IS NOT NULL AND check_due <= ? "
+                      "AND +status IN ('aktiv','unklar') AND COALESCE(panel,0)=0 ORDER BY check_due LIMIT ?", (now,)),
+        }
+        queries = [q[kind]] if kind else [q[k] for k in self.CHECK_KINDS]
         out: list[dict] = []
         seen: set[int] = set()
         with self.lock:
-            for q, with_now in queries:
+            for sql, args in queries:
                 if len(out) >= limit:
                     break
-                args = (now, limit) if with_now else (limit,)
-                for r in self._db.execute(q, args).fetchall():
+                for r in self._db.execute(sql, (*args, limit)).fetchall():
                     if r["id"] not in seen and len(out) < limit:
                         seen.add(r["id"])
                         out.append(dict(r))

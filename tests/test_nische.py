@@ -212,7 +212,7 @@ class BackfillTest(unittest.TestCase):
                          "cat": cat, "size": "", "cond": "Sehr gut", "price": 40.0, "fee": 2.7, "image": "",
                          "favs": 0, "business": 0})
         eng.store.upsert(rows, now - 3600)
-        eng.store._db.execute("INSERT INTO sales VALUES (900,?,?,?,?,?,?,?,?,?,?,?,?)",
+        eng.store._db.execute("INSERT INTO sales VALUES (900,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
                               (now - 7200, "Edwin 505 Jeans W32", "Edwin", "edwin", 257, None, "32", "Gut", 45.0,
                                50.0, 20.0, 0))
         nid = eng.niche.create({"brand": "Edwin", "cats": [257], "model": "505"})["id"]

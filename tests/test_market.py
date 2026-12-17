@@ -280,6 +280,95 @@ class TrackingTest(unittest.TestCase):
         self.assertIn("verkaufspreis", cols)
 
 
+class CheckMixTest(unittest.TestCase):
+    """Nachprüfungen werden anteilig verteilt: Ein Rückstand (z. B. nach einer Pause) verdrängt nicht
+    die übrigen Arten, frisch verschwundene kommen vor alten, und die Erkennungszeit wird gespeichert."""
+
+    def setUp(self):
+        self.store = MarketStore(":memory:")
+        self.fake = FakeClient()
+        self.eng = MarketEngine(self.store, self.fake, categories=lambda d: CATS)
+        self.eng.ensure_segments()
+        self.now = time.time()
+
+    def add(self, ids, first_seen, value=None):
+        self.store.upsert([{"id": i, "title": "Nike Shirt", "brand": "Nike", "brand_key": "nike", "seg": "1242",
+                            "cat": 1242, "size": "", "cond": "Sehr gut", "price": 30, "fee": 2, "image": "",
+                            "favs": 0, "business": 0} for i in ids], first_seen)
+        if value is not None:
+            self.store._db.execute(f"UPDATE items SET value=? WHERE id IN ({','.join('?' * len(ids))})",
+                                   (value, *ids))
+
+    def test_backlog_does_not_starve_other_kinds(self):
+        now = self.now
+        self.add(range(100, 400), now - 30 * 3600)                       # großer Panel-Rückstand
+        self.store.set_panel_sample([(i, now - 20 * 3600) for i in range(100, 400)])
+        self.add(range(1000, 1300), now - 30 * 3600, value=80)           # viele alte Verschwundene
+        self.store.mark_gone(list(range(1000, 1300)), now - 20 * 3600)
+        self.add(range(2000, 2020), now - 2 * 3600)                      # frisch verschwundene
+        self.store.mark_gone(list(range(2000, 2020)), now - 600)
+        self.add(range(3000, 3100), now - 8 * 3600)                      # gewöhnliche Stichprobe, fällig
+        self.store.schedule_check(list(range(3000, 3100)), now - 60)
+        self.assertTrue(self.eng.panel_on())
+        for _ in range(100):
+            self.eng.check_some()
+        reasons = {r[0]: r[1] for r in self.store.query("SELECT reason, COUNT(*) FROM checks GROUP BY 1")}
+        self.assertAlmostEqual(reasons.get("panel", 0), 50, delta=2)
+        self.assertAlmostEqual(reasons.get("weg", 0), 35, delta=2)
+        self.assertAlmostEqual(reasons.get("stichprobe", 0), 15, delta=2)
+        # die frisch verschwundenen zuerst, obwohl die alten mehr wert sind
+        fresh = self.store.query("SELECT COUNT(*) FROM items WHERE id BETWEEN 2000 AND 2019 AND checked_at IS NOT NULL")
+        self.assertEqual(fresh[0][0], 20)
+
+    def test_empty_kind_gives_its_share_to_others(self):
+        now = self.now
+        self.add(range(1000, 1050), now - 5 * 3600)
+        self.store.mark_gone(list(range(1000, 1050)), now - 300)
+        for _ in range(30):
+            self.eng.check_some()
+        self.assertEqual(self.store.query("SELECT COUNT(*) FROM checks WHERE reason='weg'")[0][0], 30)
+
+    def test_detection_time_is_stored_and_listed(self):
+        now = self.now
+        self.add([77], now - 40 * 3600)
+        self.store.mark_gone([77], now - 30 * 3600)                     # vor einer Pause verschwunden
+        self.fake.items[77] = ItemDetails(sold=True, can_buy=False, price=25.0)
+        self.eng.check_some()
+        ts, found = self.store.query("SELECT ts, found FROM sales WHERE id=77")[0]
+        self.assertLess(ts, now - 10 * 3600)                            # geschätzter Verkauf liegt zurück …
+        self.assertGreaterEqual(found, now)                             # … erkannt wurde er jetzt
+        m = overview(self.store, self.eng.segments, now=time.time())
+        self.assertEqual(m["recent_sales"][0]["id"], 77)
+        self.assertEqual(m["tracking"]["hour"]["found"], 1)
+        self.assertEqual(m["tracking"]["hour"]["checks"], 1)
+
+    def test_deal_verification_takes_at_most_four_in_ten(self):
+        now = self.now
+        self.add(range(1000, 1050), now - 5 * 3600)
+        self.store.mark_gone(list(range(1000, 1050)), now - 300)
+        self.add(range(5000, 5030), now - 600)
+        for _ in range(3):
+            self.eng.verify = list(range(5000 + _ * 10, 5010 + _ * 10))
+            for _ in range(10):
+                self.eng.check_some()
+        n = {r[0]: r[1] for r in self.store.query("SELECT reason, COUNT(*) FROM checks GROUP BY 1")}
+        self.assertLessEqual(n.get("vorab", 0), 12)
+        self.assertGreaterEqual(n.get("weg", 0), 18)
+
+    def test_old_database_gets_found_column(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.db")
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE sales (id INTEGER PRIMARY KEY, ts REAL NOT NULL, title TEXT, brand TEXT, "
+                      "brand_key TEXT, cat INTEGER, cat_path TEXT, size TEXT, cond TEXT, price REAL NOT NULL, "
+                      "list_price REAL, hours REAL, fast INTEGER DEFAULT 0)")
+            c.execute("INSERT INTO sales VALUES (5, 1.0, 't', 'b', 'b', 1, '', '', '', 9, 9, 1, 0)")
+            c.commit()
+            c.close()
+            st = MarketStore(path)
+            self.assertEqual(st.query("SELECT id, found FROM sales")[0][:], (5, None))
+
+
 class SimilarityTest(unittest.TestCase):
     """Konsole, Controller und Hülle derselben Marke dürfen sich nicht gegenseitig bewerten."""
 

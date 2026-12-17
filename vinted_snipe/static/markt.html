@@ -698,12 +698,13 @@ async function loadMarket() {
       { h: 'Kategorie', f: r => esc((r.cat_path || '').split(' › ').slice(0, 3).join(' › ')) },
       { h: 'eingestellt für', n: 1, f: r => eur(r.list_price) },
       { h: 'bezahlt, geschätzt', n: 1, f: r => r.paid != null && r.paid !== r.price ? `~${eur(r.paid)}<div class="small">angezeigt ${eur(r.price)}</div>` : eur(r.price) },
-      { h: 'verkauft nach', n: 1, f: r => dur(r.hours) }, { h: 'erkannt', n: 1, f: r => ago(r.ts) }], m.recent_sales || []);
+      { h: 'verkauft nach', n: 1, f: r => dur(r.hours) }, { h: 'erkannt', n: 1, f: r => ago(r.found || r.ts) }], m.recent_sales || []);
     $('#offerNote').innerHTML = offerText(m.offer);
     const t = m.tracking || {};
-    const names = { weg: 'aus der Liste verschwunden', stichprobe: 'Zufallsstichprobe', deal: 'Deal nach 45 Min.', vorab: 'vor dem Anzeigen', erneut: 'erneut (reserviert/Kauf lief)', alt: 'vor diesem Update' };
+    const names = { weg: 'aus der Liste verschwunden', stichprobe: 'Zufallsstichprobe', deal: 'Deal nach 45 Min.', vorab: 'vor dem Anzeigen', erneut: 'erneut (reserviert/Kauf lief)', alt: 'vor diesem Update', panel: 'Markenpanel (Stichprobe)', marke: 'Marken-ID lernen', nische: 'Kurs auf Abruf' };
     const rows = Object.entries(t.by_reason || {}).map(([k, v]) => ({ k, ...v }));
-    $('#track').innerHTML = `<p class="small" style="margin:0 0 8px">Ein Inserat bleibt im Median <b>${t.watch_min == null ? '–' : Math.round(t.watch_min) + ' Min.'}</b> im Blick des Scanners, ${pct(t.seen_once)} werden nur ein einziges Mal gesehen.
+    const hr = t.hour || {};
+    $('#track').innerHTML = `<p style="margin:0 0 8px"><b>Letzte Stunde:</b> ${num(hr.checks || 0)} Nachprüfungen, ${num(hr.found || 0)} Verkäufe erkannt.</p><p class="small" style="margin:0 0 8px">Ein Inserat bleibt im Median <b>${t.watch_min == null ? '–' : Math.round(t.watch_min) + ' Min.'}</b> im Blick des Scanners, ${pct(t.seen_once)} werden nur ein einziges Mal gesehen.
       Bestätigt werden deshalb vor allem Verkäufe in den ersten Minuten. Spätere Verkäufe erfassen die tiefen Abrufe (Seiten 1–3) und die Zufallsstichprobe.
       ${t.weg_sold_share != null ? `Von den verschwundenen Inseraten waren <b>${pct(t.weg_sold_share)}</b> verkauft, der Rest gelöscht.` : ''}
       Offen: ${num(t.open_weg)} verschwundene noch nicht geprüft${t.unklar ? `, ${num(t.unklar)} mit laufendem Kauf` : ''}.</p>` +
