@@ -352,6 +352,7 @@ const ageMin = m => m < 1 ? 'gerade eben' : m < 60 ? `vor ${Math.round(m)} Min.`
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
   const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && d.setup) { location.href = '/einrichten'; throw new Error('Zuerst einrichten.'); }
   if (r.status === 401 && d.login) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash); throw new Error('Bitte anmelden.'); }
   if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
   return d;

@@ -1,0 +1,26 @@
+# Vinted Snipe auf einer Synology-NAS (Container Manager → Projekt).
+# Ordner auf der NAS (freigegebener Ordner „docker“):
+#   /docker/vinted-snipe/docker-compose.yml   ← diese Datei
+#   /docker/vinted-snipe/app/                 ← entpackte ZIP (darin liegt der Ordner vinted_snipe)
+#   /docker/vinted-snipe/data/                ← deine Daten (market.db, konten.db, Sicherungen)
+# Das Programm braucht nur Python, daher reicht das offizielle Python-Image; nichts wird gebaut.
+services:
+  vinted-snipe:
+    image: python:3.13-slim
+    container_name: vinted-snipe
+    # Host-Netz: erreichbar unter http://<Adresse der NAS>:8000, und das Programm sieht die echte
+    # Adresse jedes Geräts (wichtig für die Sperre nach falschen Passwörtern).
+    network_mode: host
+    restart: unless-stopped          # läuft nach einem Neustart der NAS von selbst weiter
+    working_dir: /app
+    volumes:
+      - ./app:/app:ro
+      - ./data:/data
+    environment:
+      PYTHONUNBUFFERED: "1"          # Protokoll (mit Einrichtungscode) sofort im Container Manager
+      PYTHONUTF8: "1"
+      TZ: "CET-1CEST,M3.5.0,M10.5.0/3"   # deutsche Zeit inkl. Sommerzeit (Tageswerte der Börse)
+      VINTED_SNIPE_DB: /data/data.db
+    command: ["python", "-m", "vinted_snipe", "web", "--netz", "--no-browser", "--port", "8000",
+              "--db", "/data/data.db", "--schlaf-erlauben"]
+    stop_grace_period: 2m            # beim Stoppen noch sichern lassen

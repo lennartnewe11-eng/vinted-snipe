@@ -54,7 +54,7 @@ class KontenTest(unittest.TestCase):
         self.kt.login("kunde1", "geheim123", "8.8.8.8")                # andere Adresse nicht
 
 
-class ServerAuthTest(unittest.TestCase):
+class ServerBase(unittest.TestCase):
     """Echter Webserver auf einem freien Port, Markt-Scanner läuft nicht."""
 
     def setUp(self):
@@ -97,6 +97,7 @@ class ServerAuthTest(unittest.TestCase):
         self.assertIn("SameSite=Lax", c)
         return c.split(";")[0]
 
+class ServerAuthTest(ServerBase):
     def test_open_without_accounts_then_first_admin(self):
         self.assertEqual(self.req("/api/v3/deals/round")[0], 200)     # ohne Konten offen (nur lokal)
         self.mk.niche.create({"brand": "Edwin", "model": "505"})       # vorher angelegt, ohne Besitzer
@@ -205,13 +206,62 @@ class ServerAuthTest(unittest.TestCase):
         self.login("kunde1", "neu-12345")
 
 
+class SetupTest(ServerBase):
+    """Im Netz ohne Konto (z. B. frisch auf der NAS): erstes Admin-Konto nur mit dem Code aus dem Protokoll."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.network = True
+        self.app.setup_code = "ABCD2345"
+
+    def test_everything_leads_to_setup(self):
+        code, h, _ = self.req("/")
+        self.assertEqual((code, h["Location"]), (302, "/einrichten"))
+        self.assertEqual(json.loads(self.req("/api/v3/deals")[2]).get("setup"), True)
+        self.assertEqual(self.req("/einrichten")[0], 200)
+        self.assertEqual(self.req("/api/v3/ping")[0], 200)
+        self.assertEqual(self.req("/api/v3/nutzer/neu", {"name": "x1", "password": "geheim123"})[0], 401)
+        self.assertEqual(self.app.konten.count(), 0)
+
+    def test_wrong_code_then_right_code(self):
+        bad = self.req("/api/v3/einrichten", {"code": "ZZZZ9999", "name": "chef", "password": "geheim123"})
+        self.assertEqual(bad[0], 400)
+        code, h, _ = self.req("/api/v3/einrichten", {"code": "abcd 2345", "name": "chef", "password": "geheim123"})
+        self.assertEqual(code, 200)
+        c = h["Set-Cookie"].split(";")[0]                          # gleich angemeldet
+        self.assertEqual(json.loads(self.req("/api/v3/ich", cookie=c)[2])["role"], "admin")
+        self.assertIsNone(self.app.setup_code)                     # Code gilt nur einmal
+        self.assertIn(self.req("/api/v3/einrichten", {"code": "ABCD2345", "name": "x2", "password": "geheim123"})[0], (400, 401))
+        self.assertEqual(self.app.konten.count(), 1)
+        self.assertEqual(self.req("/einrichten")[0], 302)
+
+    def test_code_guessing_is_locked(self):
+        for _ in range(5):
+            self.req("/api/v3/einrichten", {"code": "FALSCH00", "name": "chef", "password": "geheim123"})
+        self.assertEqual(self.req("/api/v3/einrichten", {"code": "ABCD2345", "name": "chef", "password": "geheim123"})[0], 429)
+
+
 class ServeNetworkTest(unittest.TestCase):
-    def test_network_refused_without_admin(self):
+    def test_network_without_admin_starts_in_setup_mode(self):
         with tempfile.TemporaryDirectory() as d:
-            with mock.patch("vinted_snipe.dienst.port_open", lambda *a, **k: False):
-                with self.assertRaises(SystemExit) as cm:
-                    S.serve("0.0.0.0", 0, open_browser=False, db_path=Path(d) / "data.db", keep_awake=False)
-            self.assertEqual(cm.exception.code, 2)
+            started = {}
+
+            class FakeServer:
+                def __init__(self, addr, handler):
+                    started["addr"] = addr
+
+                def serve_forever(self):
+                    raise KeyboardInterrupt
+
+                def server_close(self):
+                    pass
+            with mock.patch("vinted_snipe.dienst.port_open", lambda *a, **k: False), \
+                    mock.patch.object(S, "Server", FakeServer), \
+                    mock.patch.object(S.MarketEngine, "start", lambda self: None), \
+                    mock.patch.object(S.MarketEngine, "backup", lambda self, **k: None):
+                S.serve("0.0.0.0", 0, open_browser=False, db_path=Path(d) / "data.db", keep_awake=False)
+            self.assertEqual(len(S.Handler.app.setup_code), 8)
+            self.assertTrue(S.Handler.app.network)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -129,6 +129,53 @@ USB-Stick kopieren und auf dem Laptop nach `C:\Users\<Name>\.vinted-snipe` legen
 `dienst start` ausführst. Den Unterordner `programm` brauchst du nicht. Läuft der Scanner danach auf dem
 Laptop, auf dem Mac nicht mehr starten: Zwei Scanner am selben Anschluss teilen sich Vinteds Tempo.
 
+## Synology-NAS (empfohlen für den Dauerbetrieb)
+
+Eine Synology mit Intel- oder AMD-Prozessor (z. B. DS225+, DS224+, DS923+) eignet sich am besten: Sie
+läuft ohnehin rund um die Uhr, braucht wenig Strom und startet nach einem Stromausfall von selbst. Das
+Programm läuft dort als Container mit dem offiziellen Python-Image; gebaut wird nichts.
+
+**1. Container Manager installieren:** DSM → Paket-Zentrum → „Container Manager“ → Installieren. Dabei
+entsteht der freigegebene Ordner `docker`.
+
+**2. Ordner anlegen** (DSM → File Station → `docker`):
+
+```
+docker/vinted-snipe/
+├── docker-compose.yml   ← aus dem Programmordner, Unterordner „synology“
+├── app/                 ← der entpackte Programmordner (darin liegt „vinted_snipe“)
+└── data/                ← leer, oder deine market.db vom Mac/PC
+```
+
+* ZIP von GitHub am Rechner entpacken. Den **inneren** Ordner (in dem `vinted_snipe` liegt) in `app`
+  umbenennen und per File Station nach `docker/vinted-snipe/` hochladen (Hochladen → Ordner).
+* `app/synology/docker-compose.yml` nach `docker/vinted-snipe/` kopieren.
+* **Bisherige Daten mitnehmen:** `market.db` (vom Mac aus `~/.vinted-snipe`, vom PC aus
+  `C:\Users\<Name>\.vinted-snipe`) in `data` hochladen. Vorher den Scanner dort beenden.
+
+**3. Projekt anlegen:** Container Manager → Projekt → Erstellen. Projektname `vinted-snipe`, Pfad
+`docker/vinted-snipe`, Quelle „Vorhandene docker-compose.yml verwenden“ → Weiter → Fertig. Der
+Container startet; das Image (rund 50 MB) wird beim ersten Mal geladen.
+
+**4. Einrichten:** Container Manager → Container → `vinted-snipe` → Details → **Protokoll**. Dort steht
+ein **Einrichtungscode** (8 Zeichen). Im Browser `http://<Adresse der NAS>:8000` öffnen (die Adresse
+ist dieselbe wie für DSM, nur mit `:8000`), Code eingeben und dein Admin-Konto anlegen. Ohne den Code
+kommt niemand hinein; er gilt nur einmal. Weitere Konten legst du danach unter Einstellungen → Nutzer an.
+
+**Im Betrieb:**
+
+* **Update:** Neue ZIP entpacken, den Inhalt von `app` ersetzen, im Container Manager das Projekt
+  stoppen und wieder starten (oder Container → Neu starten). Die Daten in `data` bleiben.
+* **Beenden:** Projekt → Stoppen. Der Scanner sichert dabei noch (bis zu 2 Minuten).
+* **Sicherungen** landen in `data/backups`. Mit Hyper Backup kannst du `docker/vinted-snipe/data`
+  zusätzlich auf eine USB-Platte oder in die Cloud sichern.
+* **Von unterwegs:** Tailscale gibt es im Paket-Zentrum. Danach erreichst du die NAS auch unterwegs
+  unter `http://<NAS-Name>:8000`. Für Kunden später ein Cloudflare Tunnel (siehe unten).
+* **Nur ein Scanner pro Anschluss:** Läuft er auf der NAS, auf Mac und PC den Dienst beenden
+  (`dienst stop`, unter Windows besser `dienst entfernen`). Sonst teilen sie sich Vinteds Tempo.
+* **Festplatten:** Der Scanner schreibt laufend, die Platten gehen deshalb nicht in den Ruhezustand.
+* **Arbeitsspeicher:** einige hundert MB (die Bewertung allein rund 150 MB); die 2 GB einer DS225+ reichen neben DSM.
+
 ## Zentraler Server auf einem alten Windows-PC
 
 Der alte PC sammelt rund um die Uhr die Marktdaten. Du und später Kunden öffnen Deals, Markt und Börse
@@ -188,8 +235,8 @@ Dasselbe geht in der Oberfläche unter **Einstellungen → Nutzer**. Jeder kann 
   sie nur einmal bei Vinted ab. Hört einer auf, verfolgt der Server sie für den anderen weiter; verfolgt
   sie niemand mehr, wird sie gelöscht.
 * **Schutz:** Passwörter werden nur als Hash gespeichert (PBKDF2), Anmeldungen gelten 30 Tage. Nach 5
-  falschen Passwörtern ist die Adresse 1 Minute gesperrt, danach länger. Ohne Admin-Konto startet das
-  Programm nicht im Netz, nur auf dem PC selbst (`http://localhost:8000`, wie bisher ohne Anmeldung).
+  falschen Passwörtern ist die Adresse 1 Minute gesperrt, danach länger. Im Netz ohne Konto zeigt das
+  Programm nur die Einrichtung: Das erste Admin-Konto legt man mit einem Einrichtungscode aus dem Protokoll an.
 * Die Konten liegen in `konten.db` neben den übrigen Daten (`C:\Users\<Name>\.vinted-snipe`).
 
 **Von unterwegs erreichen** – den Router dafür **nicht** einfach öffnen (Portfreigabe): Die Verbindung

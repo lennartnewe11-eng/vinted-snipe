@@ -47,6 +47,9 @@ class App:
         self.konten = Konten(konten_path(db_path))
         self.network = False               # True, wenn aus dem Netz erreichbar (setzt serve())
         self.sales_seen = None             # erkannte Verkäufe laut letzter Statusabfrage (für den Ping)
+        # Im Netz ohne Konto (z. B. frisch auf der NAS): Einrichtungscode aus dem Protokoll, mit dem man
+        # im Browser das erste Admin-Konto anlegt. Ohne den Code kommt niemand hinein.
+        self.setup_code: str | None = None
         if start_feed:
             self.set_mode(self.mode)
 
@@ -225,7 +228,21 @@ class Handler(BaseHTTPRequestHandler):
         """Darf diese Anfrage durch? Sonst Antwort schicken und False zurückgeben."""
         kt = self.app.konten
         if not kt.count():
-            # Noch kein Konto: wie bisher ohne Anmeldung – serve() lässt das nur auf diesem Rechner zu
+            if self.app.network:
+                # Im Netz und noch kein Konto: nur die Einrichtung (erstes Admin-Konto mit Code)
+                self.user = None
+                if (method == "GET" and path in ("/einrichten", "/api/v3/ping")) or \
+                        (method == "POST" and path == "/api/v3/einrichten"):
+                    return True
+                if method == "GET" and not path.startswith("/api/"):
+                    self.send_response(302)
+                    self.send_header("Location", "/einrichten")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    self._json(401, {"error": "Zuerst einrichten: Admin-Konto anlegen.", "setup": True})
+                return False
+            # Noch kein Konto, nur auf diesem Rechner: wie bisher ohne Anmeldung
             self.user = {"name": None, "role": "admin", "open": True}
             return True
         if (path in PUBLIC_GET and method == "GET") or (path in PUBLIC_POST and method == "POST"):
@@ -264,6 +281,38 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
         return urllib.parse.urlparse(origin).netloc.lower() == host.lower()
 
+    def _setup(self) -> None:
+        """Erstes Admin-Konto im Netz anlegen – nur mit dem Einrichtungscode aus dem Protokoll."""
+        import hmac
+        kt = self.app.konten
+        addr = self._client_addr()
+        try:
+            body = self._body()
+            if kt.count():
+                raise ValueError("Es gibt schon ein Konto – bitte anmelden.")
+            wait = kt.locked_for(addr)
+            if wait:
+                self._json(429, {"error": f"Zu viele Fehlversuche – bitte in {wait} Sekunden erneut versuchen."})
+                return
+            code = "".join(str(body.get("code") or "").split()).upper()
+            if not self.app.setup_code or not hmac.compare_digest(code, self.app.setup_code):
+                kt._fails.setdefault(addr, []).append(time.time())
+                raise ValueError("Der Einrichtungscode stimmt nicht. Er steht im Protokoll des Containers.")
+            user = kt.add(str(body.get("name") or ""), str(body.get("password") or ""), "admin")
+            self.app.setup_code = None
+            self.app.market.niche.adopt(user["name"])
+            token, user = kt.login(user["name"], str(body.get("password") or ""), addr)
+        except (ValueError, json.JSONDecodeError) as e:
+            self._json(400, {"error": str(e)})
+            return
+        data = json.dumps({"ok": True, "name": user["name"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Set-Cookie", self._cookie(token, 30 * 86400))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def _is_kunde(self) -> bool:
         return bool(self.user) and self.user.get("role") == "kunde"
 
@@ -285,7 +334,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         eng = self.app.engine
         mk = self.app.market
-        if u.path == "/login":
+        if u.path == "/einrichten":
+            if self.app.konten.count():
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send(200, (STATIC / "einrichten.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path == "/login":
             if self.user and not self.user.get("open"):
                 self.send_response(302)
                 self.send_header("Location", "/")
@@ -467,6 +524,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+            return
+        if u.path == "/api/v3/einrichten":
+            self._setup()
             return
         if u.path == "/api/v3/logout":
             kt.logout(self._token())
@@ -737,17 +797,19 @@ def serve(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True, 
             webbrowser.open(url)
         return
     network = host not in ("127.0.0.1", "localhost", "::1")
-    if network:
-        # Aus dem Netz erreichbar nur mit Konten: sonst könnte jeder im Netz alles steuern
-        kt = Konten(konten_path(db_path))
-        if not kt.count("admin"):
-            print("Aus dem Netz erreichbar geht nur mit Anmeldung. Lege zuerst ein Admin-Konto an:\n"
-                  f"  {dienst.cmd_prefix()} nutzer neu DEINNAME --rolle admin")
-            raise SystemExit(2)
-        kt._db.close()
     Handler.app = App(db_path=db_path, delay=delay)
     Handler.app.build = dienst.build_id()
     Handler.app.network = network
+    if network and not Handler.app.konten.count():
+        # Aus dem Netz erreichbar nur mit Konten. Fehlt noch eins, legt man das erste Admin-Konto im
+        # Browser an – mit diesem Code, den nur sieht, wer an das Protokoll kommt.
+        import secrets
+        Handler.app.setup_code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+        print("=" * 60)
+        print("EINRICHTUNG: Noch kein Konto. Im Browser die Adresse dieses Geräts öffnen,")
+        print("Port %d, und mit diesem Code das Admin-Konto anlegen:" % port)
+        print(f"    Einrichtungscode: {Handler.app.setup_code}")
+        print("=" * 60)
     httpd = Server((host, port), Handler)
     Handler.app.wach = dienst.wachhalter(service=service, enabled=keep_awake)   # erst, wenn der Port sicher ist
     Handler.app.wach.start()
