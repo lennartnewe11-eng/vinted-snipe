@@ -398,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
             # Muss sofort antworten (die Abfrage wartet nur 3 s): keine Zählungen in der großen Datenbank,
             # die Zahl der Verkäufe stammt aus der letzten Statusabfrage der Oberfläche.
             self._json(200, {"phase": mk.status.get("phase") or "startet", "rate": mk.status.get("rate", 0),
-                             "sales": self.app.sales_seen,
+                             "sales": self.app.sales_seen, "blocked": mk.block_info(),
                              "build": self.app.build, "network": self.app.network,
                              "system": {"dienst": bool((self.app.wach.status() if self.app.wach else {}).get("dienst"))}})
         elif u.path == "/api/v3/ich":

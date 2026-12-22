@@ -683,6 +683,27 @@ Grenzen:
   und Numbers.
 * Die Daten liegen nicht im Programmordner. Beim Update (ZIP ersetzen) bleiben sie erhalten.
 
+### Wenn Vinted den Scanner blockiert
+
+Statt der Seite schickt Vinted dann eine Browser-Prüfung von Cloudflare („Please wait – Enable
+JavaScript and cookies to continue“). Das ist keine kurze Bremse: Erneutes Abfragen hält die Sperre
+eher aufrecht. Der Scanner
+
+* erkennt die Prüfung, hält **alle** Abrufe an und zeigt oben rot „Vinted blockiert seit …“,
+* versucht es nur mit **einem einzelnen Abruf** wieder – nach 15, 30 und 60 Minuten, danach alle
+  1–2 Stunden – und merkt sich das auch über Neustarts,
+* meldet auf dem Mac in der Mitteilungszentrale, wenn auch der erste Versuch scheitert und wenn es
+  wieder geht,
+* läuft danach 6 Stunden mit halbem Tempo an,
+* speichert eine Inseratsseite ohne Inseratsdaten nie als „noch zu haben“ (sonst stimmen
+  Verkaufsquoten und Börse nicht).
+
+`python3 -m vinted_snipe pruefen` zeigt den Datenstand, die Nachprüfungen je Tag und macht je einen
+Testabruf von Start-, Such- und Inseratsseite. Findet er Tage mit vielen Nachprüfungen, aber keinem
+einzigen Verkauf und keinem gelöschten Inserat (so sieht es aus, wenn statt Inseratsseiten etwas
+anderes kam), entfernt `python3 -m vinted_snipe pruefen --reparieren` diese Prüfungen; die
+verschwundenen Inserate werden später neu geprüft.
+
 **Wichtig:** Die Schätzungen sind am Anfang grob. Lass den Scanner möglichst lange laufen – nach
 ein paar Tagen gibt es Verkaufsquoten, nach ein bis zwei Wochen genug Verkäufe für viele Marken.
 Prüf vor dem Kauf trotzdem Fotos, Größe und Echtheit.
@@ -861,6 +882,8 @@ python3 -m vinted_snipe search nike dunk low --pages 3 --size 42,42.5 --max-pric
 
 Alle Optionen: `python3 -m vinted_snipe search --help`.
 Datenpaket für den Sniper als Datei: `python3 -m vinted_snipe paket --out paket.json.gz`.
+Prüfen, ob Vinted diesen Rechner abrufen lässt (und Daten aus einer Sperrzeit reparieren):
+`python3 -m vinted_snipe pruefen` bzw. `python3 -m vinted_snipe pruefen --reparieren`.
 Sniper starten: `python3 -m vinted_snipe sniper` (Optionen: `--paket`, `--server`, `--port`, `--db`).
 Im Heimnetz erreichbar (nur mit Admin-Konto, siehe „Zentraler Server“): `python3 -m vinted_snipe web --netz`.
 Weboberfläche mit eigener Datenbank oder anderem Port:

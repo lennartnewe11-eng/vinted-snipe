@@ -282,6 +282,17 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
+def blocked_lines(up: dict | None) -> list[str]:
+    """Hinweis für „dienst status“, wenn Vinted den Scanner gerade blockiert."""
+    b = (up or {}).get("blocked")
+    if not b:
+        return []
+    since = time.strftime("%d.%m. %H:%M", time.localtime(b.get("since") or time.time()))
+    return [f"⚠ Vinted blockiert die Abrufe seit {since} (Browser-Prüfung). Der Scanner pausiert und "
+            f"versucht es in {max(1, round((b.get('next_in') or 0) / 60))} Min. mit einem einzelnen Abruf.",
+            "  Mehr dazu: python3 -m vinted_snipe pruefen"]
+
+
 def running_instance(port: int) -> dict | None:
     """Antwortet unter dem Port schon Vinted Snipe? Dann dessen Status."""
     # /api/v3/ping antwortet auch mit Konten ohne Anmeldung; ältere Versionen kennen nur /api/v3/pulse
@@ -589,6 +600,8 @@ class Dienst:
         if up:
             self.out(f"Scanner:           {up.get('phase')} · {up.get('rate')} Anfragen/Min. · "
                      f"{up.get('sales')} Verkäufe erkannt")
+            for line in blocked_lines(up):
+                self.out(line)
         batt = parse_batt(self.run([PMSET, "-g", "batt"])[1])
         lid = parse_clamshell(self.run([IOREG, "-r", "-k", "AppleClamshellState", "-d", "4"])[1])
         self.out("Zugeklappt:        " + ("eingerichtet" + (f", auch mit Akku über {s['akku_min']} %" if s["mit_akku"]

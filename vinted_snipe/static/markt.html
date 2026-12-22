@@ -13,7 +13,7 @@
   --series-1: #257de0; --series-2: #f47230;
   --good: #0aac23; --good-ink: #067a18; --good-bg: #e7f7ea;
   --warning-ink: #8a5a00; --warning-bg: #fff5dc;
-  --bad-ink: #a32526;
+  --bad-ink: #a32526; --bad-bg: #fde8e8;
   --radius: 10px;
 }
 @media (prefers-color-scheme: dark) {
@@ -22,7 +22,7 @@
     --bg: #111111; --surface-1: #191919; --surface-2: #232323; --border: #2f2f2f; --grid: #262626;
     --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --muted: #4a5360;
     --series-1: #338ced; --series-2: #e76624;
-    --good-ink: #4fd364; --good-bg: #133018; --warning-ink: #fbb315; --warning-bg: #3a2c0b; --bad-ink: #f08a8b;
+    --good-ink: #4fd364; --good-bg: #133018; --warning-ink: #fbb315; --warning-bg: #3a2c0b; --bad-ink: #f08a8b; --bad-bg: #3a1414;
   }
 }
 * { box-sizing: border-box; }
@@ -53,6 +53,10 @@ body.kunde #bxNew, body.kunde #bxKind [data-k="pinned"], body.kunde #bxKind [dat
 .dot.busy { background: var(--accent); animation: blink 1s infinite; }
 .dot.warn { background: #fbb315; }
 .dot.err { background: #dc3c3d; }
+.block-banner { margin: 12px max(24px, calc((100% - 1392px) / 2)) 0; padding: 12px 16px; border-radius: 10px; font-size: 14px; line-height: 1.5; }
+.block-banner.err { background: var(--bad-bg); color: var(--bad-ink); }
+.block-banner.ok { background: var(--good-bg); color: var(--good-ink); }
+@media (max-width: 640px) { .block-banner { margin: 10px 12px 0; } }
 @keyframes blink { 50% { opacity: .35; } }
 button { font: inherit; cursor: pointer; }
 .btn { font-weight: 600; border-radius: 8px; padding: 7px 14px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
@@ -228,6 +232,7 @@ pre.cmd { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; m
     <button class="btn primary" id="refresh">↻ Aktualisieren</button>
     <span id="me"><span id="meName"></span><button id="logout" title="Abmelden">Abmelden</button></span></div>
 </div></header>
+<div id="blockBanner" class="block-banner" hidden></div>
 <main>
   <div class="error" id="err"></div>
 
@@ -378,11 +383,31 @@ async function loadPulse() {
     pulse = await api('/api/v3/pulse');
     let dot = 'on', txt;
     if (pulse.mode !== 'markt') { dot = ''; txt = 'Markt-Scanner aus – das alte Radar läuft'; }
+    else if (pulse.blocked) { dot = 'err'; txt = pulse.blocked.probing ? 'Vinted blockiert – prüft gerade mit einem einzelnen Abruf' : `Vinted blockiert seit ${dateTime(pulse.blocked.since)} – nächster Versuch in ${Math.max(1, Math.round(pulse.blocked.next_in / 60))} Min.`; }
     else if (pulse.paused_for) { dot = 'warn'; txt = `Kurze Pause (${pulse.paused_for} s), Vinted bremst`; }
     else if (pulse.last_error) { dot = 'warn'; txt = 'Hinweis: ' + pulse.last_error; }
     else { dot = pulse.phase === 'scannt Vinted' ? 'busy' : 'on'; txt = `${pulse.system && pulse.system.dienst ? 'Dauerbetrieb · ' : ''}${pulse.segments} Bereiche${pulse.targeted ? ` + ${pulse.targeted} gezielt` : ''} · ${pulse.rate}/${pulse.budget} Anfragen/Min.`; }
     $('#pulse').innerHTML = `<span class="dot ${dot}"></span>${esc(txt)} · <b>${num(pulse.new_hour)}</b> neue Inserate/Std. · <b>${num(pulse.sales)}</b> Verkäufe erkannt`;
+    blockBanner();
   } catch (e) { $('#pulse').innerHTML = '<span class="dot err"></span>keine Verbindung zum Programm'; }
+}
+
+function dateTime(ts) {
+  return new Date(ts * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+// Hinweis über allen Seiten, solange Vinted den Scanner blockiert (und kurz danach, wenn es vorbei ist)
+function blockBanner() {
+  const el = $('#blockBanner'), b = pulse.blocked, last = pulse.last_block;
+  if (b) {
+    const h = (Date.now() / 1000 - b.since) / 3600;
+    el.className = 'block-banner err';
+    el.innerHTML = `<b>Vinted blockiert die Abrufe des Scanners seit ${dateTime(b.since)}${h >= 1 ? ` (${num(Math.round(h))} Std.)` : ''}.</b> Statt der Seiten kommt eine Browser-Prüfung von Cloudflare. Der Scanner fragt deshalb nichts mehr ab und versucht es nur mit einzelnen Abrufen wieder – nach 15, 30 und 60 Min., danach alle 1–2 Std. ${b.probing ? 'Gerade läuft ein Versuch.' : `Nächster Versuch in ${Math.max(1, Math.round(b.next_in / 60))} Min.`}${b.tries ? ` Bisher ${num(b.tries)} erfolglose${b.tries === 1 ? 'r Versuch' : ' Versuche'}.` : ''} Deine gesammelten Daten bleiben erhalten.`;
+    el.hidden = false;
+  } else if (last && last.until && Date.now() / 1000 - last.until < 6 * 3600) {
+    el.className = 'block-banner ok';
+    el.innerHTML = `<b>Vinted lässt den Scanner wieder abrufen</b> (gesperrt von ${dateTime(last.since)} bis ${dateTime(last.until)}). Er läuft die nächsten Stunden mit halbem Tempo an.`;
+    el.hidden = false;
+  } else el.hidden = true;
 }
 
 // ---------- Deals ----------
@@ -571,10 +596,11 @@ function tickLive() {
   if (liveMsg && Date.now() < liveMsg.until) { el.innerHTML = liveMsg.html; return; }
   let dot = 'on', txt = 'Live';
   if (pulse.mode && pulse.mode !== 'markt') { dot = ''; txt = 'Markt-Scanner aus – es kommen keine neuen Deals dazu'; }
+  else if (pulse.blocked) { dot = 'err'; txt = 'Vinted blockiert den Scanner gerade – es kommen keine neuen Deals dazu'; }
   else if (pulse.paused_for) { dot = 'warn'; txt = `Vinted bremst gerade – der Scanner pausiert noch ${pulse.paused_for} s`; }
   const when = lastLoad ? ` · aktualisiert ${ago(lastLoad / 1000)}` : '';
   const every = document.visibilityState === 'visible' ? ' · automatisch alle 30 s' : '';
-  const focus = pulse.focus ? ` · <span title="Solange diese Seite offen ist, fragt der Scanner öfter nach neuen Inseraten${(pulse.focus_roots || []).length ? ' – im gewählten Bereich zuerst' : ''} (einstellbar unter Einstellungen)">Schwerpunkt neue Inserate${inArea(pulse.focus_roots)}</span>` : '';
+  const focus = pulse.focus && !pulse.blocked ? ` · <span title="Solange diese Seite offen ist, fragt der Scanner öfter nach neuen Inseraten${(pulse.focus_roots || []).length ? ' – im gewählten Bereich zuerst' : ''} (einstellbar unter Einstellungen)">Schwerpunkt neue Inserate${inArea(pulse.focus_roots)}</span>` : '';
   el.innerHTML = `<span class="dot ${dot}"></span>${esc(txt)}${when}${every}${focus}`;
 }
 setInterval(tickLive, 1000);
@@ -586,7 +612,9 @@ async function startRound() {
   try {
     const area = $('#root').value;                    // gewählter Bereich: nur dort suchen
     let r = await api('/api/v3/deals/round', { roots: area ? [area] : [] });
-    if (r.off) {
+    if (r.blocked) {
+      liveMsg = { until: Date.now() + 15000, html: '<span class="dot err"></span>Vinted blockiert den Scanner gerade – neue Deals lassen sich erst wieder suchen, wenn Vinted die Abrufe durchlässt.' };
+    } else if (r.off) {
       await loadDeals();
       liveMsg = { until: Date.now() + 15000, html: '<span class="dot"></span>Der Markt-Scanner ist aus (unter Einstellungen → Scanner läuft das alte Radar).' };
     } else if (!r.total) {

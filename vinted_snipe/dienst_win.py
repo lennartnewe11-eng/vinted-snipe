@@ -718,6 +718,8 @@ class DienstWin:
         if up:
             self.out(f"Scanner:           {up.get('phase')} · {up.get('rate')} Anfragen/Min. · "
                      f"{up.get('sales')} Verkäufe erkannt")
+            for line in D.blocked_lines(up):
+                self.out(line.replace("python3 -m", "py -m"))
         lid = self.pw.lid()
         self.out("Zugeklappt:        " + (("weiterlaufen" + (f", auch mit Akku über {s['akku_min']} %" if s["mit_akku"]
                                                              else ", nur am Netzteil")) if s["zugeklappt"]

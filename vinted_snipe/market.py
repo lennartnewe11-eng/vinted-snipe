@@ -38,7 +38,8 @@ from pathlib import Path
 
 from .mstore import MarketStore
 from .radar import SourceClock, disappeared
-from .scraper import PER_PAGE, SearchQuery, VintedError
+from .scraper import PER_PAGE, BlockedError, SearchQuery, VintedError
+from . import notify
 from .valuation import MarketIndex, assess, brand_key, buyer_fee, cond_group, paid_price
 from .analysis import normalize
 from .boerse import REFRESH_EVERY as BOERSE_EVERY, Boerse
@@ -99,6 +100,10 @@ WATCH_S = 75.0               # so lange nach dem letzten Abruf der Deals-Seite g
 FOCUS = {"check": 0.5, "deep": 0.34, "ticker": 0.5}
 
 REFRESH = 120.0              # Vinted liefert pro Abfrage nur etwa alle 2 Min. Neues
+# Sperre (Browser-Prüfung statt Seite): so lange Pause bis zum nächsten einzelnen Versuch. Erneutes
+# Abfragen hält eine Sperre eher aufrecht – deshalb erst nach 15 Min., dann immer seltener.
+BLOCK_WAITS = (15 * 60, 30 * 60, 60 * 60, 60 * 60, 120 * 60)
+RESUME_SHARE, RESUME_S = 0.5, 6 * 3600    # danach 6 Std. lang höchstens halbes Tempo
 MAX_IDLE = 3600.0            # jeder Bereich spätestens stündlich
 AUTO_MIN_PROFIT = 5.0        # „Gewinn ab: automatisch“: ab 10 € – oder ab 5 € bei mindestens …
 AUTO_MIN_ROI = 0.30          # … 30 % Rendite
@@ -249,6 +254,10 @@ class MarketEngine:
         self.pause_until = 0.0
         self.ceiling, self.ceiling_until = 0.0, 0.0
         self.throttle_count = 0
+        # Sperre durch Vinted: seit wann, nächster Versuch, Stufe (übersteht Neustarts)
+        self.block: dict = dict(store.get_setting("block") or {})
+        self.block.pop("probing", None)
+        self.notify = notify.desktop
         self.last_index = 0.0
         self.last_rescore = 0.0
         self.last_prune = 0.0
@@ -383,6 +392,9 @@ class MarketEngine:
         while not self._stop.is_set():
             try:
                 self._tick()
+            except BlockedError as e:                  # z. B. schon beim Laden der Kategorien
+                self._err(e)
+                self.blocked_hit()
             except Exception as e:
                 self._err(e)
                 traceback.print_exc()
@@ -722,6 +734,8 @@ class MarketEngine:
         now = now or time.time()
         if self.round.get("active"):
             return self.round_status(now)
+        if self.block.get("since"):                      # gesperrt: keine Abfragen möglich
+            return {"active": False, "total": 0, "blocked": True, **(self.block_info(now) or {})}
         skip = set(self.config.get("skip_segments") or [])
         only = {r for r in (roots or []) if r}             # auf der Deals-Seite gewählter Bereich
         cands = []
@@ -800,6 +814,78 @@ class MarketEngine:
         self.ceiling_until = now + 3600
         self.throttle_count += 1
 
+    # ---------- Sperre durch Vinted ----------
+    def is_blocked(self) -> bool:
+        return bool(self.block.get("since"))
+
+    def blocked_hit(self) -> None:
+        """Vinted zeigt eine Browser-Prüfung statt der Seite: alle Abrufe anhalten, später einzeln testen."""
+        now = time.time()
+        b = self.block
+        if b.get("since") and not b.get("probing") and now < b.get("next", 0):
+            return            # gleichzeitig laufende Abrufe derselben Runde zählen nicht noch einmal
+        first = not b.get("since")
+        level = 0 if first else int(b.get("level", 0)) + 1
+        wait = BLOCK_WAITS[min(level, len(BLOCK_WAITS) - 1)]
+        self.block = {"since": b.get("since") or now, "next": now + wait, "level": level,
+                      "tries": int(b.get("tries", 0)) + (0 if first else 1), "last_try": now,
+                      "notified": bool(b.get("notified"))}
+        self.pause_until = max(self.pause_until, now + wait)
+        self.round = {**self.round, "active": False, "ended": now} if self.round.get("active") else self.round
+        if level >= 1 and not self.block["notified"]:
+            # erst melden, wenn auch der erste Versuch nach der Pause scheitert (kein Fehlalarm)
+            self.block["notified"] = True
+            self.notify("Vinted Snipe: Scanner blockiert",
+                        "Vinted lässt den Scanner nicht mehr auf die Seiten (Browser-Prüfung). Er pausiert und "
+                        "versucht es einzeln wieder.")
+        self.store.set_setting("block", self.block)
+        print(f"Vinted blockiert die Abrufe (Stufe {level + 1}) – nächster Versuch in {wait // 60} Min.",
+              flush=True)
+
+    def unblocked(self) -> None:
+        """Ein Abruf ging wieder durch: Sperre vorbei, vorsichtig wieder anlaufen."""
+        b = self.block
+        if not b.get("since"):
+            return
+        now = time.time()
+        hours = (now - b["since"]) / 3600
+        self.block = {}
+        self.store.set_setting("block", {})
+        self.store.set_setting("last_block", {"since": b["since"], "until": now})
+        self.pause_until, self.backoff = 0.0, 0.0
+        self.ceiling = max(8.0, float(self.config["scan_rate"]) * RESUME_SHARE)
+        self.ceiling_until = now + RESUME_S
+        self.budget_now = min(self.budget_now, self.ceiling)
+        if b.get("notified"):
+            self.notify("Vinted Snipe: Scanner läuft wieder",
+                        f"Vinted lässt die Abrufe wieder zu (nach {hours:.1f} Std.). Der Scanner läuft "
+                        "6 Std. mit halbem Tempo an.")
+        print(f"Vinted lässt die Abrufe wieder zu (Sperre dauerte {hours:.1f} Std.)", flush=True)
+
+    def _probe(self) -> None:
+        """Einzelner Testabruf während einer Sperre: eine Katalogseite."""
+        try:
+            self.client.fetch_page(SearchQuery(order="newest_first", domain=self.config["domain"]), 1)
+        except BlockedError as e:
+            self._err(e)
+            self.blocked_hit()
+            return
+        except VintedError as e:                       # z. B. Netz weg: bald noch einmal, Stufe bleibt
+            self._err(e)
+            self.block["probing"] = False
+            self.block["next"] = time.time() + 300
+            self.store.set_setting("block", {k: v for k, v in self.block.items() if k != "probing"})
+            return
+        self.unblocked()
+
+    def block_info(self, now: float | None = None) -> dict | None:
+        b = self.block
+        if not b.get("since"):
+            return None
+        now = now or time.time()
+        return {"since": b["since"], "next_in": max(0, round(b.get("next", now) - now)),
+                "tries": int(b.get("tries", 0)), "probing": bool(b.get("probing"))}
+
     def _submit(self, key: str, fn, *args, local: bool = False) -> bool:
         """Auftrag im Hintergrund starten. Höchstens 3 Vinted-Abrufe gleichzeitig; reine Rechenaufträge
         (local=True) zählen nicht mit, damit sie nicht hinter den Abrufen verhungern."""
@@ -812,6 +898,9 @@ class MarketEngine:
         def run():
             try:
                 fn(*args)
+            except BlockedError as e:
+                self._err(e)
+                self.blocked_hit()
             except VintedError as e:
                 self._err(e)
                 if "abgelehnt" in str(e) or getattr(e, "code", 0) in (403, 429):
@@ -834,6 +923,21 @@ class MarketEngine:
         now = time.time()
         if not cfg["enabled"]:
             self.status["phase"] = "pausiert"
+            return
+        if self.block.get("since"):
+            b = self.block
+            if b.get("probing"):
+                self.status["phase"] = "prüft mit einem einzelnen Abruf, ob Vinted wieder abrufen lässt"
+                return
+            if now < b.get("next", 0):
+                self.status["phase"] = (f"Vinted blockiert – nächster Versuch in {max(1, round((b['next'] - now) / 60))} Min.")
+                return
+            with self._inflight_lock:                  # erst, wenn nichts anderes mehr läuft
+                busy = any(not k.startswith("local:") for k in self.inflight)
+            if not busy:
+                b["probing"] = True
+                if not self._submit("probe", self._probe):
+                    b["probing"] = False
             return
         if now < self.pause_until:
             self.status["phase"] = f"Vinted bremst – Pause noch {round(self.pause_until - now)} s"
@@ -1273,7 +1377,8 @@ class MarketEngine:
                 "segments": len(self.segments), "targeted": len(self.tq),
                 "checks_min": sum(1 for t in self.checks_done if now - t < 60),
                 "new_hour": self.store.query("SELECT COUNT(*) FROM items WHERE first_seen >= ?", now - 3600)[0][0],
-                "last_error": err, "focus": self.focus(now), "focus_roots": sorted(self.focus_roots(now)), "round": self.round_status(now),
+                "last_error": err, "blocked": self.block_info(now),
+                "last_block": self.store.get_setting("last_block"), "focus": self.focus(now), "focus_roots": sorted(self.focus_roots(now)), "round": self.round_status(now),
                 "login": self.client.login_active(), "db_mb": self.store.size_mb(),
                 "panel": {"on": self.panel_on(), "brands": len(self.panel_segs),
                           "polls_min": sum(1 for t in self.panel_done if now - t < 60)}, **c}

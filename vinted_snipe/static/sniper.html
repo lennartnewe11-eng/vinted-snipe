@@ -385,9 +385,11 @@ function renderStatus() {
   let txt = s.phase;
   if (s.phase === "läuft") txt = `läuft · ${s.rate_now} Abrufe/Min · ${s.watches} Suchen, ${s.locked} im Takt`;
   if (s.phase === "gebremst") txt = `Vinted bremst – weiter um ${new Date(s.backoff_until * 1000).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})}`;
+  if (s.phase === "blockiert") txt = `Vinted blockiert – nächster Versuch in ${Math.max(1, Math.round((s.blocked.next_in || 0) / 60))} Min.`;
   $("stText").innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
   $("pauseBtn").textContent = s.paused ? "Weiter" : "Pause";
   const notes = [];
+  if (s.blocked) notes.push(`<div class="note warn"><b>Vinted blockiert gerade die Abrufe dieses Geräts</b> (seit ${new Date(s.blocked.since * 1000).toLocaleString("de-DE", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}): Statt der Suchseite kommt eine Browser-Prüfung. Der Sniper pausiert und versucht es mit einzelnen Abrufen wieder (nach 15, 30, 60 Min., dann alle 1–2 Std.). Bis dahin kommen keine Alarme.</div>`);
   const p = s.package || {};
   if (!p.generated) notes.push('<div class="note warn"><b>Noch kein Datenpaket.</b> Ohne Preisdaten kann der Sniper nichts bewerten. <a href="#" data-go="einstellungen">Unter Einstellungen</a> den Server eintragen oder eine Paket-Datei laden.</div>');
   else if (p.expired) notes.push(`<div class="note warn"><b>Datenpaket veraltet</b> (Stand vor ${esc(dur(p.age_h * 3600))}). Preise ändern sich – bitte unter Einstellungen aktualisieren.</div>`);

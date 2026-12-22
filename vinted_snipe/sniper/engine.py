@@ -26,7 +26,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 
 from ..analysis import normalize
-from ..scraper import HTTPStatusError, VintedClient, VintedError
+from ..scraper import BlockedError, HTTPStatusError, VintedClient, VintedError
 from .clock import DEFAULT_PERIOD, IdClock, PhaseClock
 from .fetch import EUR_DOMAINS, Item, fingerprint, host_of, parse_items, watch_url
 from .model import Costs, Valuator
@@ -38,7 +38,9 @@ GLOBAL_SEEN = 50_000
 OLD_AGE = 3600           # älter (laut ID): hochgeschobenes oder lange vorhandenes Inserat
 OLD_FLAG = "älteres Inserat (hochgeschoben)"
 MAX_WATCHES = 60
-CLOCK_KEEP = 6 * 3600    # gelernten Takt so lange über einen Neustart retten
+CLOCK_KEEP = 6 * 3600
+# Sperre: Pause bis zum nächsten einzelnen Versuch (erneutes Abfragen hält eine Sperre eher aufrecht)
+BLOCK_WAITS = (15 * 60, 30 * 60, 60 * 60, 60 * 60, 120 * 60)    # gelernten Takt so lange über einen Neustart retten
 
 
 class TokenBucket:
@@ -134,6 +136,10 @@ class SniperEngine:
         self.running = False
         self.paused = bool(store.get("paused", False))
         self.backoff_until = 0.0
+        # Sperre durch Vinted (Browser-Prüfung statt Seite): seit wann, Stufe – übersteht Neustarts
+        self.block: dict = dict(store.get("block") or {})
+        if self.block.get("next"):
+            self.backoff_until = float(self.block["next"])
         self.backoff = 0.0
         self.slow_until = 0.0
         self.throttles = 0
@@ -354,6 +360,19 @@ class SniperEngine:
             self._housekeeping(now)
         if self.paused or now < self.backoff_until or self.val is None:
             return 0.5
+        if self.block.get("since"):
+            # Nach der Pause erst ein einzelner Abruf: lässt Vinted wieder abrufen, laufen alle Suchen weiter
+            if self._inflight:
+                return 0.5
+            with self._lock:
+                ws = [w for w in self.watches.values() if not w.busy]
+            if ws and self.bucket.take(now):
+                w = ws[0]
+                with self._lock:
+                    w.busy = True
+                    self._inflight += 1
+                self.pool.submit(self._poll_safe, w)
+            return 0.5
         # Prüfung vor dem Alarm hat Vorrang (der Alarm wartet darauf)
         while self.verify_q and self.verify_q[0][1] and self._inflight < WORKERS and self.bucket.take(now):
             item_id, _ = self.verify_q.popleft()
@@ -451,6 +470,9 @@ class SniperEngine:
         self.polls_t.append(t0)
         try:
             html = self.client._get(w.url, anon=True)
+        except BlockedError:
+            self._blocked()
+            return []
         except HTTPStatusError as e:
             if e.code in (403, 429):
                 self._throttled(e)
@@ -465,6 +487,8 @@ class SniperEngine:
             self._error(str(e))
             self.store.count(t0, polls=1, errors=1)
             return []
+        if self.block.get("since"):
+            self._unblocked()
         items = parse_items(html, host_of(self.cfg.get("domain") or "de"))
         return self.handle(w, items, t0)
 
@@ -637,6 +661,9 @@ class SniperEngine:
             return None
         try:
             d = self.client.fetch_item(h["url"])
+        except BlockedError:
+            self._blocked()
+            raise
         except HTTPStatusError as e:
             if e.code in (403, 429):
                 self._throttled(e)
@@ -681,6 +708,43 @@ class SniperEngine:
         self._error(f"Vinted bremst (HTTP {e.code}) – Pause für {int(self.backoff)} s, danach langsamer.")
         self.store.count(now, throttled=1, polls=1)
 
+    def _blocked(self) -> None:
+        """Vinted zeigt eine Browser-Prüfung statt der Seite: lange Pause, danach ein einzelner Versuch."""
+        now = self.now()
+        b = self.block
+        if b.get("since") and now < self.backoff_until:
+            return                      # gleichzeitig laufende Abrufe zählen nicht noch einmal
+        first = not b.get("since")
+        level = 0 if first else int(b.get("level", 0)) + 1
+        wait = BLOCK_WAITS[min(level, len(BLOCK_WAITS) - 1)]
+        self.block = {"since": b.get("since") or now, "next": now + wait, "level": level,
+                      "notified": bool(b.get("notified"))}
+        self.backoff_until = now + wait
+        self.throttles += 1
+        self.store.count(now, throttled=1, polls=1)
+        self._error(f"Vinted blockiert automatische Abrufe (Browser-Prüfung). Nächster Versuch in "
+                    f"{wait // 60} Min.")
+        if level >= 1 and not self.block["notified"]:
+            self.block["notified"] = True
+            if self.notifier is not None:
+                self.notifier.send({"notice": "Vinted lässt den Sniper gerade nicht auf die Suchseiten (Browser-Prüfung). "
+                                              "Er pausiert und versucht es einzeln wieder – bis dahin kommen keine Alarme.",
+                                    "head": "⏸ Sniper pausiert"})
+        self.store.put("block", self.block)
+
+    def _unblocked(self) -> None:
+        b = self.block
+        self.block = {}
+        self.store.put("block", {})
+        self.backoff, self.backoff_until = 0.0, 0.0
+        now = self.now()
+        self.slow_until = now + 3600                      # eine Stunde langsamer wieder anlaufen
+        self.bucket.per_min = max(6, self.cfg["rate"] * 0.5)
+        self._error("")
+        if b.get("notified") and self.notifier is not None:
+            self.notifier.send({"notice": "Vinted lässt den Sniper wieder abrufen – die Alarme laufen wieder.",
+                                "head": "▶ Sniper läuft wieder"})
+
     def _restore_rate(self, now: float) -> None:
         """Eine Stunde ohne neue Bremse: wieder im eingestellten Tempo (prüft der Takt jede Minute)."""
         if self.slow_until and now >= self.slow_until:
@@ -707,10 +771,13 @@ class SniperEngine:
         lat = sorted(a for t, a in self.latencies if now - t < 3600)
         recent = sum(1 for t in self.polls_t if now - t < 60)
         phase = ("kein Paket" if self.val is None else "pausiert" if self.paused else
+                 "blockiert" if self.block.get("since") else
                  "gebremst" if now < self.backoff_until else "läuft" if self.running else "aus")
         locked = sum(1 for w in self.watches.values() if w.clock.locked)
         return {"phase": phase, "paused": self.paused, "rate_now": recent, "rate": self.cfg["rate"],
                 "backoff_until": self.backoff_until if now < self.backoff_until else None,
+                "blocked": ({"since": self.block["since"], "next_in": max(0, round(self.backoff_until - now))}
+                            if self.block.get("since") else None),
                 "throttles": self.throttles,
                 "error": self.last_error if now - self.last_error_t < 300 else None,
                 "watches": len(self.watches), "locked": locked, "capacity": self.capacity(),

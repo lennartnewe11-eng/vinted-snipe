@@ -232,6 +232,43 @@ class HTTPStatusError(VintedError):
         self.retry_after = retry_after        # Sekunden, falls Vinted das mitteilt
 
 
+class BlockedError(HTTPStatusError):
+    """Vinted lässt den Abruf nicht durch, sondern zeigt eine Browser-Prüfung (Cloudflare „challenge“).
+
+    Das ist keine kurze Bremse wegen zu vieler Anfragen: Solange die Prüfung kommt, bringt erneutes
+    Abfragen nichts. Wer sie bekommt, sollte lange pausieren und nur einzeln nachsehen, ob sie weg ist."""
+
+    def __init__(self, url: str = "", code: int = 403):
+        super().__init__("Vinted blockiert automatische Abrufe: Statt der Seite kommt eine Browser-Prüfung "
+                         f"(Cloudflare, HTTP {code}).", code)
+        self.url = url
+
+
+def is_challenge(code: int, headers, body: bytes | str = b"") -> bool:
+    """Ist die Antwort die Browser-Prüfung von Cloudflare (oder DataDome) statt der Seite?
+
+    Normale Seiten enthalten manchmal Cloudflare-Skripte (``/cdn-cgi/challenge-platform/``); bei einer
+    Antwort mit Status 200 zählt deshalb nur die kurze Prüfseite selbst."""
+    try:
+        if (headers.get("cf-mitigated") or "").lower() == "challenge":
+            return True
+    except AttributeError:
+        pass
+    if isinstance(body, bytes):
+        if body[:2] == b"\x1f\x8b":
+            try:
+                body = gzip.decompress(body)
+            except OSError:
+                return False
+        body = body[:20000].decode("utf-8", errors="replace")
+    text = body[:20000]
+    if "Enable JavaScript and cookies to continue" in text and len(body) < 50000:
+        return True
+    if code in (403, 429, 503):
+        return "/cdn-cgi/challenge-platform/" in text or "cf-chl" in text or "captcha-delivery.com" in text
+    return False
+
+
 COOKIE_RETRY = 1800      # nach einem gescheiterten Login 30 Min. ohne Login weiterarbeiten
 
 
@@ -330,7 +367,7 @@ class VintedClient:
         try:
             return self._get_once(url, login)
         except HTTPStatusError as e:
-            if login and e.code in (401, 403):
+            if login and e.code in (401, 403) and not isinstance(e, BlockedError):
                 # Mit Login abgelehnt: ohne Login versuchen. Klappt das, ist das Cookie abgelaufen.
                 html = self._get_once(url, False)
                 self._login_failed(f"Vinted lehnt das Login ab (HTTP {e.code}) – Cookie vermutlich abgelaufen")
@@ -382,6 +419,13 @@ class VintedClient:
                 self.bytes += len(body)
                 return body.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
+            if e.code in (403, 429, 503):
+                try:
+                    raw = e.read(65536)
+                except Exception:
+                    raw = b""
+                if is_challenge(e.code, e.headers or {}, raw):
+                    raise BlockedError(url, e.code) from e
             if e.code in (403, 429):
                 try:
                     wait = float((e.headers or {}).get("Retry-After") or 0)
@@ -446,11 +490,19 @@ class VintedClient:
 
     def fetch_item(self, url: str) -> "ItemDetails":
         try:
-            return parse_item_html(self._get(url))
+            html = self._get(url)
         except VintedError as e:
-            if "HTTP 404" in str(e) or "HTTP 410" in str(e):
+            if not isinstance(e, BlockedError) and ("HTTP 404" in str(e) or "HTTP 410" in str(e)):
                 return ItemDetails(gone=True)
             raise
+        if is_challenge(200, {}, html[:20000]):
+            raise BlockedError(url, 200)
+        d = parse_item_html(html)
+        if not d.is_item:
+            # Keine Inseratsdaten (andere Seite, Prüfseite oder geändertes Format): nie als „noch zu haben“
+            # werten – sonst stimmen Verkaufsquoten und Börse nicht mehr.
+            raise VintedError("Die Inseratsseite enthielt keine Inseratsdaten (anderes Seitenformat).")
+        return d
 
     def fetch_categories(self, domain: str = "de") -> list[dict]:
         self._warm_up(domain)
@@ -473,6 +525,7 @@ class ItemDetails:
     price: float | None = None     # aktueller (bei verkauften: letzter) Preis laut Inseratsseite
     closed: bool = False           # nicht mehr kaufbar (verkauft, ausgeblendet oder reserviert)
     photo: str = ""                # Hauptfoto (Vorschau 310x430)
+    is_item: bool = False          # Seite enthielt Inseratsdaten (Reservierung oder Preis)
 
 
 _OFFER_NUM_RE = re.compile(r"(\d+)\s*(?:\w+\s+){0,3}?(?:Angebot|offre|offer|oferta|offert|aanbod|ofert)", re.I)
@@ -563,6 +616,7 @@ def parse_item_html(html: str) -> ItemDetails:
     if m:
         d.price = float(m.group(1))
     d.closed = '"is_closed":true' in text or d.can_buy is False
+    d.is_item = bool(m) or '"is_reserved":' in text or d.favourites is not None
     # Hauptfoto: zuerst die 310x430-Vorschau des Hauptbilds, sonst das og:image
     m = re.search(r'"is_main":true,"thumbnails":\[.*?"url":"(https://images\d?\.vinted\.net/t/[^"]*?/310x430/[^"]+)"', text[:3_000_000]) \
         or re.search(r'<meta property="og:image" content="([^"]+)"', html)

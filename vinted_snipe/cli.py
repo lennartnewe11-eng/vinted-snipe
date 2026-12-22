@@ -114,6 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--out", default="vinted-paket.json.gz", help="Zieldatei (Standard: vinted-paket.json.gz)")
     pk.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
 
+    pr = sub.add_parser("pruefen", help="Prüfen: Lässt Vinted diesen Rechner abrufen, stimmen die Daten?")
+    pr.add_argument("--reparieren", action="store_true",
+                    help="Nachprüfungen ohne echte Inseratsseite (z. B. während einer Sperre) entfernen")
+    pr.add_argument("--ohne-abruf", action="store_true", help="keinen Testabruf bei Vinted machen")
+    pr.add_argument("--db", help="Pfad zur Datenbank (Standard: ~/.vinted-snipe/data.db)")
+
     sn = sub.add_parser("sniper", help="Sniper starten: meldet neue Inserate mit Gewinn in Sekunden")
     sn.add_argument("--port", type=int, default=8100)
     sn.add_argument("--host", default="127.0.0.1")
@@ -249,6 +255,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_nutzer(args)
     if args.cmd == "paket":
         return cmd_paket(args)
+    if args.cmd == "pruefen":
+        from . import pruefen
+        from .store import DEFAULT_DB
+        return pruefen.run(args.db or DEFAULT_DB, fix=args.reparieren, fetch=not args.ohne_abruf)
     if args.cmd == "sniper":
         from .sniper.web import serve as sniper_serve
         return sniper_serve(host=args.host, port=args.port, db_path=args.db, paket_file=args.paket,

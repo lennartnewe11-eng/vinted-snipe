@@ -22,6 +22,9 @@ def _eur(x) -> str:
 
 def summary(hit: dict) -> dict:
     """Die Zeilen eines Alarms, für alle Kanäle gleich."""
+    if hit.get("notice"):                                 # Hinweis des Snipers selbst (z. B. Sperre)
+        return {"head": hit.get("head") or "Vinted Sniper", "title": "", "lines": [hit["notice"]],
+                "url": hit.get("url") or "", "photo": "", "action": "hinweis"}
     e = hit.get("est") or {}
     price = hit.get("price")
     if e.get("action") == "angebot":
